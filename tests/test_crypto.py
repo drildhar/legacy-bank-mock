@@ -18,6 +18,7 @@ from app.crypto_engine import (
     decrypt_des,
     decrypt_field_tri,
     decrypt_rc4,
+    decrypt_shared_bytes,
     derive_kek,
     encrypt_aes,
     encrypt_aes_gcm,
@@ -25,12 +26,20 @@ from app.crypto_engine import (
     encrypt_des,
     encrypt_field_tri,
     encrypt_rc4,
+    encrypt_shared_bytes,
     generate_dek_bundle,
+    generate_rsa_keypair,
+    generate_share_key,
+    get_public_key_fingerprint,
     hash_password,
+    rsa_decrypt_share_key,
+    rsa_encrypt_share_key,
     simulate_random_access_seek,
     unwrap_dek_bundle,
+    unwrap_private_key,
     verify_password,
     wrap_dek_bundle,
+    wrap_private_key,
 )
 from app.benchmark import (
     generate_benchmark_payloads,
@@ -403,6 +412,190 @@ class TestBenchmarkSuite(unittest.TestCase):
                 c = scen["ciphers"][cipher]
                 self.assertGreater(c["enc_throughput_mb_s"], 0)
                 self.assertGreater(c["dec_throughput_mb_s"], 0)
+
+
+class TestRSAKeypairAndPrivateKeyWrapping(unittest.TestCase):
+    """Tests RSA keypair generation, public key fingerprinting, and KEK/GCM private key wrapping."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.pub_pem, cls.priv_pem = generate_rsa_keypair(bits=2048)
+        cls.other_pub_pem, cls.other_priv_pem = generate_rsa_keypair(bits=2048)
+
+    def test_generate_rsa_keypair_pem_and_size(self):
+        from Crypto.PublicKey import RSA
+
+        self.assertTrue(self.pub_pem.startswith("-----BEGIN PUBLIC KEY-----"))
+        self.assertTrue(self.priv_pem.startswith("-----BEGIN RSA PRIVATE KEY-----"))
+        imported_pub = RSA.import_key(self.pub_pem)
+        imported_priv = RSA.import_key(self.priv_pem)
+        self.assertEqual(imported_pub.size_in_bits(), 2048)
+        self.assertEqual(imported_priv.size_in_bits(), 2048)
+        self.assertFalse(imported_pub.has_private())
+        self.assertTrue(imported_priv.has_private())
+        self.assertNotEqual(self.pub_pem, self.other_pub_pem)
+
+    def test_public_key_fingerprint_format_and_determinism(self):
+        fp1 = get_public_key_fingerprint(self.pub_pem)
+        fp2 = get_public_key_fingerprint(f"\n  {self.pub_pem}  \n")
+        fp_other = get_public_key_fingerprint(self.other_pub_pem)
+
+        parts = fp1.split(":")
+        self.assertEqual(len(parts), 32)  # 32 bytes = 256-bit SHA-256
+        for part in parts:
+            self.assertEqual(len(part), 2)
+            int(part, 16)  # Valid hex byte
+
+        self.assertEqual(fp1, fp2)
+        self.assertNotEqual(fp1, fp_other)
+
+    def test_wrap_and_unwrap_private_key_with_bytes_and_hex_salt(self):
+        pwd = "VaultUserMasterP@ss2026!"
+        kdf_salt_bytes = os.urandom(16)
+        kdf_salt_hex = kdf_salt_bytes.hex()
+
+        wrapped_json = wrap_private_key(self.priv_pem, pwd, kdf_salt_bytes)
+        parsed = json.loads(wrapped_json)
+        self.assertIn("nonce_b64", parsed)
+        self.assertIn("ciphertext_b64", parsed)
+        self.assertIn("tag_b64", parsed)
+        self.assertEqual(len(base64.b64decode(parsed["nonce_b64"])), 12)
+
+        unwrapped_bytes_salt = unwrap_private_key(wrapped_json, pwd, kdf_salt_bytes)
+        unwrapped_hex_salt = unwrap_private_key(wrapped_json, pwd, kdf_salt_hex)
+        self.assertEqual(unwrapped_bytes_salt, self.priv_pem)
+        self.assertEqual(unwrapped_hex_salt, self.priv_pem)
+
+    def test_unwrap_private_key_wrong_password_and_tamper_rejected(self):
+        pwd = "CorrectPassword!2026"
+        kdf_salt = os.urandom(16)
+        wrapped_json = wrap_private_key(self.priv_pem, pwd, kdf_salt)
+
+        # Wrong password
+        with self.assertRaises(ValueError):
+            unwrap_private_key(wrapped_json, "WrongPassword!2026", kdf_salt)
+
+        # Wrong salt
+        with self.assertRaises(ValueError):
+            unwrap_private_key(wrapped_json, pwd, os.urandom(16))
+
+        # Tampered GCM tag
+        data = json.loads(wrapped_json)
+        tag = bytearray(base64.b64decode(data["tag_b64"]))
+        tag[0] ^= 0xFF
+        data["tag_b64"] = base64.b64encode(tag).decode("ascii")
+        with self.assertRaises(ValueError):
+            unwrap_private_key(json.dumps(data), pwd, kdf_salt)
+
+
+class TestRSAOAEPShareKeyExchange(unittest.TestCase):
+    """Tests ephemeral share key generation and RSA-OAEP (SHA-256) wrapping/unwrapping."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.recipient_pub, cls.recipient_priv = generate_rsa_keypair(bits=2048)
+        cls.wrong_pub, cls.wrong_priv = generate_rsa_keypair(bits=2048)
+
+    def test_generate_share_key_length_and_uniqueness(self):
+        k1 = generate_share_key()
+        k2 = generate_share_key()
+        self.assertIsInstance(k1, bytes)
+        self.assertEqual(len(k1), 32)
+        self.assertNotEqual(k1, k2)
+
+    def test_rsa_oaep_encrypt_and_decrypt_share_key_roundtrip(self):
+        share_key = generate_share_key()
+        enc1 = rsa_encrypt_share_key(share_key, self.recipient_pub)
+        enc2 = rsa_encrypt_share_key(share_key, self.recipient_pub)
+
+        self.assertIsInstance(enc1, str)
+        self.assertNotEqual(enc1, enc2)  # OAEP is probabilistic
+
+        decrypted = rsa_decrypt_share_key(enc1, self.recipient_priv)
+        self.assertEqual(decrypted, share_key)
+
+    def test_rsa_oaep_wrong_private_key_rejected(self):
+        share_key = generate_share_key()
+        enc_b64 = rsa_encrypt_share_key(share_key, self.recipient_pub)
+
+        with self.assertRaises(ValueError):
+            rsa_decrypt_share_key(enc_b64, self.wrong_priv)
+
+    def test_rsa_oaep_tampered_ciphertext_and_public_key_rejected(self):
+        share_key = generate_share_key()
+        enc_b64 = rsa_encrypt_share_key(share_key, self.recipient_pub)
+
+        ct = bytearray(base64.b64decode(enc_b64))
+        ct[10] ^= 0x01
+        tampered_b64 = base64.b64encode(ct).decode("ascii")
+
+        with self.assertRaises(ValueError):
+            rsa_decrypt_share_key(tampered_b64, self.recipient_priv)
+
+        with self.assertRaises(ValueError):
+            rsa_decrypt_share_key(enc_b64, self.recipient_pub)
+
+
+class TestSharedBytesAES256GCM(unittest.TestCase):
+    """Tests AES-256-GCM encryption/decryption of shared case data and binary files with AAD."""
+
+    def setUp(self):
+        self.share_key = generate_share_key()
+        self.aad = b"share:abc123:case:def456:from:alice:to:bob"
+
+    def test_encrypt_and_decrypt_shared_bytes_roundtrip(self):
+        payloads = [
+            b"",
+            json.dumps({"nik": "3171041508920003", "amount": "Rp 2.500.000"}).encode("utf-8"),
+            os.urandom(64 * 1024),
+        ]
+        for pt in payloads:
+            enc = encrypt_shared_bytes(pt, self.share_key, aad=self.aad)
+            self.assertEqual(enc["cipher"], "AES-256-GCM")
+            self.assertEqual(len(base64.b64decode(enc["nonce_b64"])), 12)
+            self.assertEqual(len(base64.b64decode(enc["tag_b64"])), 16)
+            self.assertEqual(enc["plaintext_size"], len(pt))
+            self.assertEqual(enc["ciphertext_size"], len(pt))
+
+            # Dict input
+            self.assertEqual(decrypt_shared_bytes(enc, self.share_key, aad=self.aad), pt)
+            # JSON string input
+            self.assertEqual(decrypt_shared_bytes(json.dumps(enc), self.share_key, aad=self.aad), pt)
+            # (meta, raw_ct_bytes) tuple input
+            raw_ct = base64.b64decode(enc["ciphertext_b64"])
+            meta_only = {"nonce_b64": enc["nonce_b64"], "tag_b64": enc["tag_b64"]}
+            self.assertEqual(decrypt_shared_bytes((meta_only, raw_ct), self.share_key, aad=self.aad), pt)
+
+    def test_shared_bytes_tampered_ciphertext_rejected(self):
+        pt = b"Shared ATM CCTV video frame buffer payload"
+        enc = encrypt_shared_bytes(pt, self.share_key, aad=self.aad)
+
+        ct = bytearray(base64.b64decode(enc["ciphertext_b64"]))
+        ct[4] ^= 0x01
+        enc["ciphertext_b64"] = base64.b64encode(ct).decode("ascii")
+
+        with self.assertRaises(ValueError):
+            decrypt_shared_bytes(enc, self.share_key, aad=self.aad)
+
+    def test_shared_bytes_wrong_aad_rejected(self):
+        pt = b"Shared bank dispute affidavit"
+        enc = encrypt_shared_bytes(pt, self.share_key, aad=self.aad)
+
+        with self.assertRaises(ValueError):
+            decrypt_shared_bytes(enc, self.share_key, aad=b"share:abc123:case:def456:from:alice:to:eve")
+
+        with self.assertRaises(ValueError):
+            decrypt_shared_bytes(enc, self.share_key, aad=b"")
+
+    def test_shared_bytes_wrong_key_and_invalid_key_length_rejected(self):
+        pt = b"Confidential shared e-KYC scan"
+        enc = encrypt_shared_bytes(pt, self.share_key, aad=self.aad)
+
+        with self.assertRaises(ValueError):
+            decrypt_shared_bytes(enc, generate_share_key(), aad=self.aad)
+
+        with self.assertRaises(ValueError):
+            encrypt_shared_bytes(pt, b"too_short_key", aad=self.aad)
 
 
 if __name__ == "__main__":

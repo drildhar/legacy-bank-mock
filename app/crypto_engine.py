@@ -24,7 +24,9 @@ import os
 import time
 from typing import Any, Dict, Optional, Tuple
 
-from Crypto.Cipher import AES, ARC4, DES
+from Crypto.Cipher import AES, ARC4, DES, PKCS1_OAEP
+from Crypto.Hash import SHA256
+from Crypto.PublicKey import RSA
 from Crypto.Util.Padding import pad, unpad
 
 
@@ -101,15 +103,21 @@ def generate_dek_bundle() -> Dict[str, str]:
     }
 
 
-def derive_kek(password: str, kdf_salt_hex: str) -> bytes:
+def derive_kek(password: str, kdf_salt_hex: str | bytes) -> bytes:
     """
     Derives a 256-bit Key Encryption Key (KEK) from the customer password and KDF salt
     using PBKDF2-HMAC-SHA256 (100,000 iterations).
+    Accepts either a hex string or raw salt bytes.
     """
+    salt_bytes = (
+        bytes(kdf_salt_hex)
+        if isinstance(kdf_salt_hex, (bytes, bytearray))
+        else bytes.fromhex(kdf_salt_hex)
+    )
     return hashlib.pbkdf2_hmac(
         "sha256",
         password.encode("utf-8"),
-        bytes.fromhex(kdf_salt_hex),
+        salt_bytes,
         100_000
     )
 
@@ -734,5 +742,250 @@ def simulate_random_access_seek(
             f"HTTP Range video scrubbing in ATM CCTV / e-KYC evidence portals."
         )
     }
+
+
+# =====================================================================
+# Assignment 2: Secure Key Sharing (RSA-OAEP + AES-256-GCM)
+# =====================================================================
+
+def generate_rsa_keypair(bits: int = 2048) -> Tuple[str, str]:
+    """
+    Generates an RSA asymmetric keypair for secure share-key exchange.
+
+    Args:
+        bits: RSA modulus size in bits (default 2048).
+
+    Returns:
+        Tuple of (public_key_pem, private_key_pem) as PEM-encoded UTF-8/ASCII strings.
+    """
+    key = RSA.generate(bits)
+    public_key_pem = key.publickey().export_key("PEM").decode("ascii")
+    private_key_pem = key.export_key("PEM").decode("ascii")
+    return public_key_pem, private_key_pem
+
+
+def get_public_key_fingerprint(public_key_pem: str) -> str:
+    """
+    Computes a colon-separated uppercase SHA-256 hex fingerprint over the canonical
+    DER encoding of an RSA public key for out-of-band identity verification.
+
+    Args:
+        public_key_pem: PEM-encoded RSA public key string.
+
+    Returns:
+        Colon-separated SHA-256 hex fingerprint (e.g. 'AA:BB:CC:...').
+    """
+    pub_key = RSA.import_key(public_key_pem.strip()).publickey()
+    der_bytes = pub_key.export_key("DER")
+    hex_digest = hashlib.sha256(der_bytes).hexdigest().upper()
+    return ":".join(hex_digest[i : i + 2] for i in range(0, len(hex_digest), 2))
+
+
+def wrap_private_key(
+    private_key_pem: str,
+    password: str,
+    kdf_salt: bytes | str
+) -> str:
+    """
+    Encrypts (wraps) a user's RSA PEM private key using their password-derived KEK
+    (PBKDF2-HMAC-SHA256 via derive_kek) and AES-256-GCM, following the same envelope
+    pattern as wrap_dek_bundle.
+
+    Args:
+        private_key_pem: Plaintext PEM-encoded RSA private key.
+        password: User's master password.
+        kdf_salt: 16-byte KDF salt (raw bytes or hex string).
+
+    Returns:
+        JSON string containing nonce_b64, ciphertext_b64, and tag_b64.
+    """
+    kek = derive_kek(password, kdf_salt)
+    nonce = os.urandom(12)  # 96-bit standard GCM nonce
+    cipher = AES.new(kek, AES.MODE_GCM, nonce=nonce)
+
+    ciphertext, tag = cipher.encrypt_and_digest(private_key_pem.encode("utf-8"))
+    wrapped = {
+        "nonce_b64": base64.b64encode(nonce).decode("ascii"),
+        "ciphertext_b64": base64.b64encode(ciphertext).decode("ascii"),
+        "tag_b64": base64.b64encode(tag).decode("ascii"),
+    }
+    return json.dumps(wrapped)
+
+
+def unwrap_private_key(
+    wrapped_json: str,
+    password: str,
+    kdf_salt: bytes | str
+) -> str:
+    """
+    Decrypts (unwraps) and verifies a user's wrapped RSA PEM private key using
+    their password-derived KEK and AES-256-GCM.
+
+    Args:
+        wrapped_json: JSON string produced by wrap_private_key.
+        password: User's master password.
+        kdf_salt: 16-byte KDF salt (raw bytes or hex string).
+
+    Returns:
+        Plaintext PEM-encoded RSA private key string.
+
+    Raises:
+        ValueError if password is wrong or wrapped key bundle is corrupted/tampered.
+    """
+    try:
+        kek = derive_kek(password, kdf_salt)
+        data = json.loads(wrapped_json)
+        nonce = base64.b64decode(data["nonce_b64"])
+        ciphertext = base64.b64decode(data["ciphertext_b64"])
+        tag = base64.b64decode(data["tag_b64"])
+
+        cipher = AES.new(kek, AES.MODE_GCM, nonce=nonce)
+        decrypted_bytes = cipher.decrypt_and_verify(ciphertext, tag)
+        return decrypted_bytes.decode("utf-8")
+    except Exception as e:
+        raise ValueError("Invalid password or corrupted private key bundle") from e
+
+
+def generate_share_key() -> bytes:
+    """
+    Generates a fresh 32-byte (256-bit) random symmetric key for encrypting
+    shared dispute case payloads and files.
+    """
+    return os.urandom(32)
+
+
+def rsa_encrypt_share_key(share_key: bytes, recipient_public_key_pem: str) -> str:
+    """
+    Encrypts a symmetric share key for a recipient using RSA-OAEP with SHA-256.
+
+    Args:
+        share_key: Raw 32-byte symmetric share key.
+        recipient_public_key_pem: Recipient's PEM-encoded RSA public key.
+
+    Returns:
+        Base64-encoded RSA-OAEP ciphertext string.
+    """
+    pub_key = RSA.import_key(recipient_public_key_pem.strip()).publickey()
+    cipher = PKCS1_OAEP.new(pub_key, hashAlgo=SHA256)
+    encrypted = cipher.encrypt(_coerce_bytes(share_key))
+    return base64.b64encode(encrypted).decode("ascii")
+
+
+def rsa_decrypt_share_key(encrypted_b64: str, recipient_private_key_pem: str) -> bytes:
+    """
+    Decrypts a Base64-encoded RSA-OAEP (SHA-256) encrypted share key using the
+    recipient's RSA private key.
+
+    Args:
+        encrypted_b64: Base64-encoded ciphertext produced by rsa_encrypt_share_key.
+        recipient_private_key_pem: Recipient's PEM-encoded RSA private key.
+
+    Returns:
+        Decrypted raw symmetric share key bytes.
+
+    Raises:
+        ValueError if the private key is wrong or the ciphertext is corrupted.
+    """
+    try:
+        priv_key = RSA.import_key(recipient_private_key_pem.strip())
+        if not priv_key.has_private():
+            raise ValueError("Provided key is not an RSA private key")
+        encrypted = base64.b64decode(encrypted_b64)
+        cipher = PKCS1_OAEP.new(priv_key, hashAlgo=SHA256)
+        return cipher.decrypt(encrypted)
+    except Exception as e:
+        raise ValueError("RSA-OAEP decryption failed: wrong private key or corrupted ciphertext") from e
+
+
+def encrypt_shared_bytes(
+    data: bytes,
+    share_key: bytes,
+    aad: bytes = b""
+) -> Dict[str, Any]:
+    """
+    Encrypts shared case data or binary files using AES-256-GCM with a random
+    12-byte nonce and optional Associated Authenticated Data (AAD).
+
+    Args:
+        data: Plaintext bytes to encrypt.
+        share_key: 32-byte (256-bit) symmetric share key.
+        aad: Optional AAD binding share metadata (e.g. share_id, case_id, sender/recipient).
+
+    Returns:
+        Dict containing cipher, nonce_b64, tag_b64, ciphertext_b64, sizes, and encrypt_ms.
+    """
+    k_share = _coerce_bytes(share_key)
+    if len(k_share) != 32:
+        raise ValueError("share_key must be exactly 32 bytes (256 bits) for AES-256-GCM")
+
+    nonce = os.urandom(12)  # 96-bit standard GCM nonce
+    t0 = time.perf_counter_ns()
+    cipher = AES.new(k_share, AES.MODE_GCM, nonce=nonce)
+    if aad:
+        cipher.update(aad)
+    ciphertext, tag = cipher.encrypt_and_digest(data)
+    elapsed_ms = (time.perf_counter_ns() - t0) / 1_000_000.0
+
+    return {
+        "cipher": "AES-256-GCM",
+        "nonce_b64": base64.b64encode(nonce).decode("ascii"),
+        "tag_b64": base64.b64encode(tag).decode("ascii"),
+        "ciphertext_b64": base64.b64encode(ciphertext).decode("ascii"),
+        "plaintext_size": len(data),
+        "ciphertext_size": len(ciphertext),
+        "encrypt_ms": round(elapsed_ms, 4),
+    }
+
+
+def decrypt_shared_bytes(
+    meta_and_ct: Dict[str, Any] | str | Tuple[Dict[str, Any], bytes],
+    share_key: bytes,
+    aad: bytes = b""
+) -> bytes:
+    """
+    Verifies and decrypts shared case data or binary files encrypted with
+    encrypt_shared_bytes (AES-256-GCM).
+
+    Accepts:
+      - A dict produced by encrypt_shared_bytes (containing nonce_b64, tag_b64,
+        and either ciphertext_b64 or raw ciphertext_bytes),
+      - A JSON string of that dict, or
+      - A (meta_dict, ciphertext_bytes) tuple for disk-stored binary blobs.
+
+    Raises:
+        ValueError if authentication tag verification fails (tampered ciphertext,
+        wrong share key, or mismatched AAD).
+    """
+    k_share = _coerce_bytes(share_key)
+    if len(k_share) != 32:
+        raise ValueError("share_key must be exactly 32 bytes (256 bits) for AES-256-GCM")
+
+    try:
+        if isinstance(meta_and_ct, str):
+            payload = json.loads(meta_and_ct)
+            nonce = base64.b64decode(payload["nonce_b64"])
+            tag = base64.b64decode(payload["tag_b64"])
+            ciphertext = base64.b64decode(payload["ciphertext_b64"])
+        elif isinstance(meta_and_ct, tuple) and len(meta_and_ct) == 2:
+            meta, ciphertext = meta_and_ct
+            nonce = base64.b64decode(meta["nonce_b64"])
+            tag = base64.b64decode(meta["tag_b64"])
+        elif isinstance(meta_and_ct, dict):
+            nonce = base64.b64decode(meta_and_ct["nonce_b64"])
+            tag = base64.b64decode(meta_and_ct["tag_b64"])
+            if "ciphertext_bytes" in meta_and_ct:
+                ciphertext = meta_and_ct["ciphertext_bytes"]
+            else:
+                ciphertext = base64.b64decode(meta_and_ct["ciphertext_b64"])
+        else:
+            raise ValueError("Unsupported meta_and_ct format")
+
+        cipher = AES.new(k_share, AES.MODE_GCM, nonce=nonce)
+        if aad:
+            cipher.update(aad)
+        return cipher.decrypt_and_verify(ciphertext, tag)
+    except Exception as e:
+        raise ValueError("Shared payload integrity check failed: AES-256-GCM authentication tag mismatch") from e
+
 
 
