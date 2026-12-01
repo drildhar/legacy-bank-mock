@@ -3,29 +3,206 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="Bank Nusantara - ATM Dispute, Fraud & e-KYC Customer Vault. Zero-Plaintext Tri-Cipher Storage (AES-256-CBC, DES-CBC, RC4-Stream) & User-Bound Envelope Encryption under UU PDP No. 27/2022.">
-  <title>Bank Nusantara — ATM Dispute, Fraud & e-KYC Customer Vault</title>
+  <meta name="description" content="Bank Nusantara - ATM Dispute, Fraud & e-KYC Customer Vault. Zero-Plaintext Tri-Cipher Storage (AES-256-CBC, DES-CBC, RC4-Stream), PBKDF2-HMAC-SHA256 Envelope Encryption, and RSA-OAEP Out-of-Band Case Sharing under UU PDP No. 27/2022.">
+  <title>Bank Nusantara — ATM Dispute, Fraud &amp; e-KYC Customer Vault</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/css/styles.css">
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🏦</text></svg>">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22><rect width=%2232%22 height=%2232%22 rx=%227%22 fill=%22%230b1f3a%22/><path d=%22M16 5L26 10V15C26 21.2 21.7 25.8 16 27.5C10.3 25.8 6 21.2 6 15V10L16 5Z%22 fill=%22none%22 stroke=%22%23c89d3c%22 stroke-width=%222%22/><path d=%22M11 19V13M16 19V11.5M21 19V13%22 stroke=%22%23ffffff%22 stroke-width=%222%22 stroke-linecap=%22round%22/></svg>">
 </head>
 <body>
+  <!-- Inline SVG Icon Sprite (Lucide-style 24x24, stroke-width 1.75) -->
+  <svg xmlns="http://www.w3.org/2000/svg" class="svg-sprite" aria-hidden="true">
+    <symbol id="icon-shield" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+    </symbol>
+    <symbol id="icon-shield-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+      <path d="m9 12 2 2 4-4"/>
+    </symbol>
+    <symbol id="icon-shield-alert" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+      <line x1="12" y1="8" x2="12" y2="12"/>
+      <line x1="12" y1="16" x2="12.01" y2="16"/>
+    </symbol>
+    <symbol id="icon-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
+      <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+    </symbol>
+    <symbol id="icon-unlock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
+      <path d="M7 11V7a5 5 0 0 1 9.9-1"/>
+    </symbol>
+    <symbol id="icon-key" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="7.5" cy="15.5" r="4.5"/>
+      <path d="m21 2-9.6 9.6"/>
+      <path d="m15.5 7.5 3 3L22 7l-3-3"/>
+    </symbol>
+    <symbol id="icon-folder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+    </symbol>
+    <symbol id="icon-folder-open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/>
+    </symbol>
+    <symbol id="icon-plus-circle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="10"/>
+      <line x1="12" y1="8" x2="12" y2="16"/>
+      <line x1="8" y1="12" x2="16" y2="12"/>
+    </symbol>
+    <symbol id="icon-bar-chart" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <line x1="18" y1="20" x2="18" y2="10"/>
+      <line x1="12" y1="20" x2="12" y2="4"/>
+      <line x1="6" y1="20" x2="6" y2="14"/>
+    </symbol>
+    <symbol id="icon-share" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="18" cy="5" r="3"/>
+      <circle cx="6" cy="12" r="3"/>
+      <circle cx="18" cy="19" r="3"/>
+      <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/>
+      <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/>
+    </symbol>
+    <symbol id="icon-landmark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <line x1="3" y1="22" x2="21" y2="22"/>
+      <line x1="6" y1="18" x2="6" y2="11"/>
+      <line x1="10" y1="18" x2="10" y2="11"/>
+      <line x1="14" y1="18" x2="14" y2="11"/>
+      <line x1="18" y1="18" x2="18" y2="11"/>
+      <polygon points="12 2 20 7 4 7"/>
+    </symbol>
+    <symbol id="icon-activity" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
+    </symbol>
+    <symbol id="icon-zap" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+    </symbol>
+    <symbol id="icon-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/>
+      <circle cx="12" cy="12" r="3"/>
+    </symbol>
+    <symbol id="icon-eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/>
+      <path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/>
+      <path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/>
+      <line x1="2" y1="2" x2="22" y2="22"/>
+    </symbol>
+    <symbol id="icon-download" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+      <polyline points="7 10 12 15 17 10"/>
+      <line x1="12" y1="15" x2="12" y2="3"/>
+    </symbol>
+    <symbol id="icon-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="11" cy="11" r="8"/>
+      <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+    </symbol>
+    <symbol id="icon-file-text" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+      <polyline points="14 2 14 8 20 8"/>
+      <line x1="16" y1="13" x2="8" y2="13"/>
+      <line x1="16" y1="17" x2="8" y2="17"/>
+      <line x1="10" y1="9" x2="8" y2="9"/>
+    </symbol>
+    <symbol id="icon-id-card" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="2" y="4" width="20" height="16" rx="2"/>
+      <circle cx="8" cy="11" r="2"/>
+      <path d="M5 17c.6-1.5 1.7-2 3-2s2.4.5 3 2"/>
+      <line x1="14" y1="10" x2="19" y2="10"/>
+      <line x1="14" y1="14" x2="19" y2="14"/>
+    </symbol>
+    <symbol id="icon-video" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <polygon points="23 7 16 12 23 17 23 7"/>
+      <rect x="1" y="5" width="15" height="14" rx="2" ry="2"/>
+    </symbol>
+    <symbol id="icon-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
+      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+    </symbol>
+    <symbol id="icon-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
+      <path d="M3 3v5h5"/>
+      <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/>
+      <path d="M16 16h5v5"/>
+    </symbol>
+    <symbol id="icon-send" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <line x1="22" y1="2" x2="11" y2="13"/>
+      <polygon points="22 2 15 22 11 13 2 9 22 2"/>
+    </symbol>
+    <symbol id="icon-mail" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="2" y="4" width="20" height="16" rx="2"/>
+      <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/>
+    </symbol>
+    <symbol id="icon-message" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>
+    </symbol>
+    <symbol id="icon-check-circle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/>
+      <polyline points="22 4 12 14.01 9 11.01"/>
+    </symbol>
+    <symbol id="icon-x-circle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="10"/>
+      <line x1="15" y1="9" x2="9" y2="15"/>
+      <line x1="9" y1="9" x2="15" y2="15"/>
+    </symbol>
+    <symbol id="icon-alert-triangle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/>
+      <line x1="12" y1="9" x2="12" y2="13"/>
+      <line x1="12" y1="17" x2="12.01" y2="17"/>
+    </symbol>
+    <symbol id="icon-ban" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="10"/>
+      <line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/>
+    </symbol>
+    <symbol id="icon-clock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="10"/>
+      <polyline points="12 6 12 12 16 14"/>
+    </symbol>
+    <symbol id="icon-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <line x1="18" y1="6" x2="6" y2="18"/>
+      <line x1="6" y1="6" x2="18" y2="18"/>
+    </symbol>
+    <symbol id="icon-play" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <polygon points="6 3 20 12 6 21 6 3"/>
+    </symbol>
+    <symbol id="icon-log-out" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>
+      <polyline points="16 17 21 12 16 7"/>
+      <line x1="21" y1="12" x2="9" y2="12"/>
+    </symbol>
+  </svg>
+
   <!-- Header / Navigation Bar -->
   <header class="app-header" role="banner">
     <div class="header-container">
       <div class="brand-group">
-        <div class="brand-logo" aria-hidden="true">🏦</div>
+        <!-- Bank Nusantara Geometric Emblem Placeholder (replace with app/static/img/bank-nusantara-logo.svg if desired) -->
+        <div class="brand-emblem" aria-hidden="true">
+          <svg viewBox="0 0 40 40" width="40" height="40" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <rect x="1" y="1" width="38" height="38" rx="9" fill="#132c52" stroke="#c89d3c" stroke-width="1.5"/>
+            <path d="M20 7.5L30.5 12.5V18.8C30.5 25.4 26.0 30.3 20 32.5C14.0 30.3 9.5 25.4 9.5 18.8V12.5L20 7.5Z" stroke="#c89d3c" stroke-width="1.6" fill="rgba(200,157,60,0.08)"/>
+            <path d="M15 23.5V16.5M20 23.5V14.5M25 23.5V16.5M13.5 23.5H26.5" stroke="#ffffff" stroke-width="1.75" stroke-linecap="round"/>
+          </svg>
+        </div>
         <div class="brand-text">
           <h1 class="brand-title">BANK NUSANTARA</h1>
           <span class="brand-subtitle">ATM Dispute, Fraud &amp; e-KYC Customer Vault</span>
         </div>
       </div>
       <div class="header-status">
-        <span class="badge badge-reg" title="Indonesian Personal Data Protection Law compliance">UU PDP No. 27/2022 Compliant</span>
+        <span class="badge badge-reg" title="Indonesian Personal Data Protection Law compliance">
+          <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-shield-check"></use></svg>
+          UU PDP No. 27/2022
+        </span>
         <div id="userHeaderProfile" class="user-profile-widget hidden">
-          <span class="user-greeting">Welcome, <strong id="headerUsername">Customer</strong></span>
-          <span class="badge badge-kek" id="kekStatusBadge" title="Customer DEKs and RSA private key unwrapped in RAM only via PBKDF2-HMAC-SHA256">PBKDF2-HMAC-SHA256 KEK Active</span>
-          <span class="badge badge-rsa" id="headerRsaFingerprint" title="Your RSA-2048 SHA-256 Public Key Fingerprint (click to copy)">🔑 RSA: --</span>
-          <button type="button" id="btnSignOut" class="btn btn-sm btn-outline">Sign Out</button>
+          <span class="user-greeting">Signed in as <strong id="headerUsername">Customer</strong></span>
+          <span class="badge badge-kek" id="kekStatusBadge" title="Customer DEKs and RSA private key unwrapped in RAM only via PBKDF2-HMAC-SHA256">
+            <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-lock"></use></svg>
+            PBKDF2-HMAC-SHA256 KEK Active
+          </span>
+          <span class="badge badge-rsa" id="headerRsaFingerprint" title="Your RSA-2048 SHA-256 Public Key Fingerprint (click to copy)">RSA: --</span>
+          <button type="button" id="btnSignOut" class="btn btn-sm btn-outline">
+            <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-log-out"></use></svg>
+            Sign Out
+          </button>
         </div>
       </div>
     </div>
@@ -34,11 +211,11 @@
   <!-- Architectural Scenario Summary Banner -->
   <aside class="scenario-banner" aria-label="Banking Cryptographic Architecture Overview">
     <div class="banner-content">
-      <div class="banner-badge">ATM BANKING CRYPTOGRAPHY SCENARIO</div>
+      <div class="banner-badge">ATM BANKING CRYPTOGRAPHY</div>
       <p class="banner-text">
-        <strong>Tri-Cipher Customer Vault:</strong> Coexistence of <strong>DES-CBC</strong> (hardware-locked legacy ATM Encrypting PIN Pads &amp; ISO 8583 ANSI X9.8 messages), 
-        <strong>RC4-Stream</strong> (legacy bank e-Statement / TLS streams), and modern <strong>AES-256-CBC/GCM</strong>. 
-        Enforces a <strong>Zero-Plaintext-at-Rest</strong> trust boundary via customer-bound envelope encryption (PBKDF2-HMAC-SHA256 KEK &rarr; DEK Bundle &amp; RSA-2048 Private Key in ephemeral RAM), 
+        <strong>Tri-Cipher Customer Vault:</strong> Coexistence of <strong>DES-CBC</strong> (hardware-locked legacy ATM Encrypting PIN Pads &amp; ISO 8583 ANSI X9.8 messages),
+        <strong>RC4-Stream</strong> (legacy bank e-Statement / TLS streams), and modern <strong>AES-256-CBC/GCM</strong>.
+        Enforces a <strong>Zero-Plaintext-at-Rest</strong> trust boundary via customer-bound envelope encryption (PBKDF2-HMAC-SHA256 KEK &rarr; DEK Bundle &amp; RSA-2048 Private Key in ephemeral RAM),
         <code>Encrypt-then-MAC (HMAC-SHA256)</code> evidentiary integrity, and <code>RSA-OAEP + AES-256-GCM</code> out-of-band case sharing.
       </p>
     </div>
@@ -54,23 +231,28 @@
       <div class="auth-grid">
         <!-- Explanatory Left Column -->
         <div class="auth-hero-card">
+          <div class="hero-kicker">
+            <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-shield"></use></svg>
+            <span>Institutional Customer Data Vault</span>
+          </div>
           <h2 id="authHeading" class="hero-title">Secure ATM Dispute &amp; e-KYC Dossier Portal</h2>
           <p class="hero-desc">
-            Bank customers submit dispute affidavits, ATM skimming claims, scanned identity cards (KTP), 
-            and CCTV footage. Every record is stored simultaneously across <strong>AES-256</strong>, <strong>DES</strong>, and <strong>RC4</strong> 
-            to empirically benchmark regulatory compliance, storage overhead, and streaming playback.
+            Bank customers submit dispute affidavits, ATM skimming claims, scanned identity cards (KTP),
+            and CCTV footage. Every record is persisted simultaneously across <strong>AES-256</strong>, <strong>DES</strong>, and <strong>RC4</strong>
+            to empirically evaluate regulatory compliance, storage overhead, and streaming playback, with <strong>RSA-2048</strong> out-of-band case sharing.
           </p>
-          
+
           <div class="quick-demo-box">
             <div class="quick-demo-header">
-              <span class="quick-demo-icon">⚡</span>
+              <svg class="icon icon-md" aria-hidden="true"><use href="#icon-zap"></use></svg>
               <strong>Examiner / Quick Demo Access</strong>
             </div>
             <p class="quick-demo-text">
-              Instantly sign in with pre-configured customer credentials, auto-deriving the KEK and loading mock ATM dispute cases with media.
+              Instantly sign in with pre-configured customer credentials, deriving the PBKDF2-HMAC-SHA256 KEK and loading a mock ATM dispute case with encrypted media.
             </p>
-            <button type="button" id="btnQuickDemoLogin" class="btn btn-warning btn-block">
-              ⚡ Fill Demo Credentials &amp; Sign In to Vault
+            <button type="button" id="btnQuickDemoLogin" class="btn btn-accent-gold btn-block">
+              <svg class="icon" aria-hidden="true"><use href="#icon-zap"></use></svg>
+              Fill Demo Credentials &amp; Sign In to Vault
             </button>
           </div>
 
@@ -78,7 +260,7 @@
           <div class="reg-summary-card">
             <h3>UU PDP &amp; GDPR Data Protection Tiers</h3>
             <ul class="reg-list">
-              <li><strong>Tier 0 (System Routing):</strong> UUIDs &amp; timestamps stored unencrypted for $O(\log n)$ database indexing.</li>
+              <li><strong>Tier 0 (System Routing):</strong> UUIDs &amp; timestamps stored unencrypted for <code>O(log n)</code> database indexing.</li>
               <li><strong>Tier 1 (General Personal Data — Art. 4(3)):</strong> Full Name, 16-digit NIK, Phone, and Mother's Maiden Name encrypted at rest.</li>
               <li><strong>Tier 2 (Specific Financial/Biometric — Art. 4(2)):</strong> 16-digit Card PAN, 8-byte ATM STAN, e-Statements, and CCTV Video encrypted with strict HMAC-SHA256 tamper detection.</li>
             </ul>
@@ -103,15 +285,14 @@
             <form id="signInForm" novalidate autocomplete="on">
               <div class="field">
                 <label for="signInUsername">Customer Username or Email</label>
-                <!-- Mandatory: format hints above input -->
                 <span id="signInUsernameHint" class="hint">Enter your registered username or bank email</span>
-                <input 
-                  type="text" 
-                  id="signInUsername" 
-                  name="username" 
-                  required 
-                  autocomplete="username" 
-                  spellcheck="false" 
+                <input
+                  type="text"
+                  id="signInUsername"
+                  name="username"
+                  required
+                  autocomplete="username"
+                  spellcheck="false"
                   autocapitalize="none"
                   autocorrect="off"
                   aria-describedby="signInUsernameHint"
@@ -119,7 +300,8 @@
                   placeholder="e.g. customer_budi"
                 >
                 <div id="signInUsernameError" class="error-msg" role="alert">
-                  <span aria-hidden="true">❌</span> Please enter your registered username or email.
+                  <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-x-circle"></use></svg>
+                  <span>Please enter your registered username or email.</span>
                 </div>
               </div>
 
@@ -127,28 +309,30 @@
                 <label for="signInPassword">Customer Master Password</label>
                 <span id="signInPasswordHint" class="hint">Your password derives the PBKDF2-HMAC-SHA256 Key Encryption Key (KEK)</span>
                 <div class="password-input-group">
-                  <input 
-                    type="password" 
-                    id="signInPassword" 
-                    name="password" 
-                    required 
-                    autocomplete="current-password" 
+                  <input
+                    type="password"
+                    id="signInPassword"
+                    name="password"
+                    required
+                    autocomplete="current-password"
                     aria-describedby="signInPasswordHint"
                     aria-errormessage="signInPasswordError"
-                    placeholder="••••••••••••"
+                    placeholder="Enter master password"
                   >
                   <button type="button" class="btn-toggle-password" data-target="signInPassword" aria-label="Show password" title="Toggle password visibility">
-                    👁️
+                    <svg class="icon" aria-hidden="true"><use href="#icon-eye"></use></svg>
                   </button>
                 </div>
                 <div id="signInPasswordError" class="error-msg" role="alert">
-                  <span aria-hidden="true">❌</span> Password is required to unwrap your DEK bundle.
+                  <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-x-circle"></use></svg>
+                  <span>Password is required to unwrap your DEK bundle.</span>
                 </div>
               </div>
 
               <div id="signInAlert" class="alert-box alert-error hidden" role="alert"></div>
 
               <button type="submit" id="btnSubmitSignIn" class="btn btn-primary btn-block">
+                <svg class="icon" aria-hidden="true"><use href="#icon-lock"></use></svg>
                 Sign In to Vault
               </button>
             </form>
@@ -156,38 +340,38 @@
 
           <!-- TAB PANEL 2: REGISTRATION FORM -->
           <div id="registerTabPanel" role="tabpanel" aria-labelledby="tabRegisterBtn" class="tab-panel hidden">
-            <!-- Mandatory modern-web-guidance: autofill-sign-in-form & validate-input-after-interaction -->
             <form id="registerForm" novalidate autocomplete="on">
               <div class="field">
                 <label for="regFullName">Full Legal Name (as per KTP)</label>
                 <span id="regFullNameHint" class="hint">Format: Single full name (Tier 1 General Personal Data)</span>
-                <input 
-                  type="text" 
-                  id="regFullName" 
-                  name="full_name" 
-                  required 
-                  autocomplete="name" 
+                <input
+                  type="text"
+                  id="regFullName"
+                  name="full_name"
+                  required
+                  autocomplete="name"
                   aria-describedby="regFullNameHint"
                   aria-errormessage="regFullNameError"
                   placeholder="e.g. Budi Santoso"
                 >
                 <div id="regFullNameError" class="error-msg" role="alert">
-                  <span aria-hidden="true">❌</span> Please enter your full legal name.
+                  <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-x-circle"></use></svg>
+                  <span>Please enter your full legal name.</span>
                 </div>
               </div>
 
               <div class="field">
                 <label for="regUsername">Choose Username</label>
                 <span id="regUsernameHint" class="hint">Alphanumeric username (minimum 4 characters)</span>
-                <input 
-                  type="text" 
-                  id="regUsername" 
-                  name="username" 
-                  required 
-                  minlength="4" 
+                <input
+                  type="text"
+                  id="regUsername"
+                  name="username"
+                  required
+                  minlength="4"
                   pattern="[A-Za-z0-9_]{4,30}"
-                  autocomplete="username" 
-                  spellcheck="false" 
+                  autocomplete="username"
+                  spellcheck="false"
                   autocapitalize="none"
                   autocorrect="off"
                   aria-describedby="regUsernameHint"
@@ -195,13 +379,13 @@
                   placeholder="e.g. budi_santoso"
                 >
                 <div id="regUsernameError" class="error-msg" role="alert">
-                  <span aria-hidden="true">❌</span> Username must be at least 4 alphanumeric characters.
+                  <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-x-circle"></use></svg>
+                  <span>Username must be at least 4 alphanumeric characters.</span>
                 </div>
               </div>
 
               <div class="field">
                 <label for="regPassword">Create Master Password</label>
-                <!-- Mandatory: rules list above the input so mobile keyboards do not obscure them -->
                 <ul id="password-rules" class="rules-list" aria-label="Password requirements">
                   <li>At least 8 characters</li>
                   <li>At least one uppercase letter (A-Z)</li>
@@ -209,30 +393,32 @@
                   <li>At least one special character (!@#$%^&amp;*)</li>
                 </ul>
                 <div class="password-input-group">
-                  <input 
-                    type="password" 
-                    id="regPassword" 
-                    name="password" 
-                    required 
-                    minlength="8" 
+                  <input
+                    type="password"
+                    id="regPassword"
+                    name="password"
+                    required
+                    minlength="8"
                     pattern="(?=.*\d)(?=.*[a-z])(?=.*[A-Z])(?=.*[\W_]).{8,}"
-                    autocomplete="new-password" 
+                    autocomplete="new-password"
                     aria-describedby="password-rules"
                     aria-errormessage="regPasswordError"
                     placeholder="Create a strong password"
                   >
                   <button type="button" class="btn-toggle-password" data-target="regPassword" aria-label="Show password" title="Toggle password visibility">
-                    👁️
+                    <svg class="icon" aria-hidden="true"><use href="#icon-eye"></use></svg>
                   </button>
                 </div>
                 <div id="regPasswordError" class="error-msg" role="alert">
-                  <span aria-hidden="true">❌</span> Password does not meet the complexity requirements above.
+                  <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-x-circle"></use></svg>
+                  <span>Password does not meet the complexity requirements above.</span>
                 </div>
               </div>
 
               <div id="registerAlert" class="alert-box alert-error hidden" role="alert"></div>
 
               <button type="submit" id="btnSubmitRegister" class="btn btn-success btn-block">
+                <svg class="icon" aria-hidden="true"><use href="#icon-shield-check"></use></svg>
                 Create Customer Vault
               </button>
             </form>
@@ -243,25 +429,29 @@
     </section>
 
     <!-- ======================================================== -->
-    <!-- SECTION 2: AUTHENTICATED PORTAL (When Logged In)        -->
+    <!-- SECTION 2: AUTHENTICATED PORTAL (When Logged In)         -->
     <!-- ======================================================== -->
     <section id="authenticatedPortal" class="portal-section hidden" aria-labelledby="portalHeading">
-      
+
       <!-- Primary Portal Navigation Tabs -->
       <nav class="portal-nav" aria-label="Customer Vault Navigation">
         <h2 id="portalHeading" class="sr-only">Customer Vault Navigation</h2>
         <div class="nav-tabs-wrapper" role="tablist">
           <button type="button" role="tab" id="tabCasesBtn" aria-selected="true" aria-controls="tabCasesPanel" class="portal-tab-btn active">
-            <span class="tab-icon">📁</span> My ATM Dispute Cases &amp; Vault Explorer
+            <svg class="icon tab-icon" aria-hidden="true"><use href="#icon-folder"></use></svg>
+            <span>My ATM Dispute Cases &amp; Vault</span>
           </button>
           <button type="button" role="tab" id="tabNewCaseBtn" aria-selected="false" aria-controls="tabNewCasePanel" class="portal-tab-btn">
-            <span class="tab-icon">➕</span> Submit New ATM Dispute &amp; e-KYC Dossier
+            <svg class="icon tab-icon" aria-hidden="true"><use href="#icon-plus-circle"></use></svg>
+            <span>Submit New ATM Dispute</span>
           </button>
           <button type="button" role="tab" id="tabBenchBtn" aria-selected="false" aria-controls="tabBenchPanel" class="portal-tab-btn">
-            <span class="tab-icon">📊</span> Empirical Cipher Benchmark &amp; Scenario Analysis
+            <svg class="icon tab-icon" aria-hidden="true"><use href="#icon-bar-chart"></use></svg>
+            <span>Cipher Benchmark &amp; Analysis</span>
           </button>
           <button type="button" role="tab" id="tabSharingBtn" aria-selected="false" aria-controls="tabSharingPanel" class="portal-tab-btn">
-            <span class="tab-icon">🤝</span> Data Sharing (Key Exchange)
+            <svg class="icon tab-icon" aria-hidden="true"><use href="#icon-share"></use></svg>
+            <span>Data Sharing (Key Exchange)</span>
           </button>
         </div>
       </nav>
@@ -270,38 +460,50 @@
       <!-- TAB 1: MY ATM DISPUTE CASES & VAULT EXPLORER             -->
       <!-- ======================================================== -->
       <div id="tabCasesPanel" role="tabpanel" aria-labelledby="tabCasesBtn" class="portal-tab-panel active">
-        
+
         <!-- Controls Bar: Decryption Cipher Switcher & Demo Generator -->
         <div class="vault-controls-card">
           <div class="cipher-switcher-group">
-            <label for="cipherSelect" class="control-label">
+            <span class="control-label">
               <strong>Active Decryption Cipher:</strong>
-            </label>
+            </span>
             <div class="cipher-pills" role="radiogroup" aria-label="Select Decryption Cipher">
               <label class="cipher-pill-label">
                 <input type="radio" name="activeCipher" value="aes-256-cbc" checked>
-                <span class="pill-badge pill-aes">🔒 AES-256-CBC (Modern Standard)</span>
+                <span class="pill-badge pill-aes">
+                  <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-lock"></use></svg>
+                  AES-256-CBC (Modern)
+                </span>
               </label>
               <label class="cipher-pill-label">
                 <input type="radio" name="activeCipher" value="des-cbc">
-                <span class="pill-badge pill-des">🏛️ DES-CBC (Legacy ATM Fleet)</span>
+                <span class="pill-badge pill-des">
+                  <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-landmark"></use></svg>
+                  DES-CBC (Legacy ATM)
+                </span>
               </label>
               <label class="cipher-pill-label">
                 <input type="radio" name="activeCipher" value="rc4">
-                <span class="pill-badge pill-rc4">🌊 RC4-Stream (Legacy Stream)</span>
+                <span class="pill-badge pill-rc4">
+                  <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-activity"></use></svg>
+                  RC4-Stream (Legacy)
+                </span>
               </label>
             </div>
           </div>
 
           <div class="vault-actions-group">
             <div class="live-telemetry-badge" id="liveTelemetryBadge">
-              <span class="telemetry-dot">●</span>
-              <span id="telemetryCipherLabel">AES-256-CBC</span> | 
-              <span id="telemetryTimeLabel">Decryption: 0.84 ms</span> | 
-              <span id="telemetryHmacLabel" class="text-success">✅ HMAC-SHA256 Intact</span>
+              <span class="telemetry-dot" aria-hidden="true"></span>
+              <span id="telemetryCipherLabel">AES-256-CBC</span>
+              <span class="telemetry-sep">|</span>
+              <span id="telemetryTimeLabel">Decryption: 0.84 ms</span>
+              <span class="telemetry-sep">|</span>
+              <span id="telemetryHmacLabel" class="telemetry-ok">HMAC-SHA256 Intact</span>
             </div>
-            <button type="button" id="btnGenDemoCase" class="btn btn-sm btn-warning">
-              ⚡ Generate 1-Click Demo ATM Dispute Case
+            <button type="button" id="btnGenDemoCase" class="btn btn-sm btn-accent-gold">
+              <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-zap"></use></svg>
+              Generate Demo Case
             </button>
           </div>
         </div>
@@ -317,25 +519,30 @@
             <div id="casesListContainer" class="cases-list" role="listbox" aria-label="Dispute Cases List">
               <div class="empty-placeholder">
                 <p>No dispute cases found in customer vault.</p>
-                <button type="button" id="btnSidebarGenDemo" class="btn btn-sm btn-outline">Generate 1-Click Demo Case</button>
+                <button type="button" id="btnSidebarGenDemo" class="btn btn-sm btn-secondary">Generate 1-Click Demo Case</button>
               </div>
             </div>
           </div>
 
           <!-- Right: Active Case Detail & Telemetry View -->
           <div class="case-detail-card" id="caseDetailCard">
-            
+
             <!-- Default placeholder when no case selected -->
             <div id="caseDetailPlaceholder" class="empty-detail-placeholder">
-              <div class="placeholder-icon">📂</div>
+              <div class="placeholder-icon-wrap" aria-hidden="true">
+                <svg class="icon icon-xl" aria-hidden="true"><use href="#icon-folder-open"></use></svg>
+              </div>
               <h3>Select an ATM Dispute Case</h3>
-              <p>Choose a dispute case from the sidebar or click below to generate an authentic demo case complete with encrypted KTP scan, bank statement, and ATM CCTV video.</p>
-              <button type="button" id="btnDetailGenDemo" class="btn btn-primary">⚡ Generate 1-Click Demo Case</button>
+              <p>Choose a dispute case from the sidebar or generate an authentic demo case complete with encrypted KTP scan, bank statement, and ATM CCTV video.</p>
+              <button type="button" id="btnDetailGenDemo" class="btn btn-primary">
+                <svg class="icon" aria-hidden="true"><use href="#icon-zap"></use></svg>
+                Generate 1-Click Demo Case
+              </button>
             </div>
 
             <!-- Case Content Container (shown when case loaded) -->
             <div id="caseDetailContent" class="case-detail-content hidden">
-              
+
               <!-- Case Header -->
               <div class="case-header-bar">
                 <div class="case-title-meta">
@@ -345,14 +552,15 @@
                 </div>
                 <div class="case-header-actions">
                   <button type="button" id="btnInspectRawVault" class="btn btn-sm btn-navy">
-                    🔍 Inspect Raw Zero-Plaintext Vault
+                    <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-search"></use></svg>
+                    Inspect Raw Zero-Plaintext Vault
                   </button>
                 </div>
               </div>
 
               <!-- Two Column Personal & Financial Classification Cards -->
               <div class="tiers-grid">
-                
+
                 <!-- TIER 1: General Personal Data -->
                 <div class="tier-card tier-1-card">
                   <div class="tier-card-header">
@@ -362,20 +570,20 @@
                   <div class="tier-card-body">
                     <dl class="data-pair-list">
                       <div class="data-pair">
-                        <dt>Customer Full Name:</dt>
+                        <dt>Customer Full Name</dt>
                         <dd id="detailFullName">Budi Santoso</dd>
                       </div>
                       <div class="data-pair">
-                        <dt>16-Digit NIK (National ID):</dt>
+                        <dt>16-Digit NIK (National ID)</dt>
                         <dd><code id="detailNik">3171012304920005</code></dd>
                       </div>
                       <div class="data-pair">
-                        <dt>Registered Phone:</dt>
+                        <dt>Registered Phone</dt>
                         <dd id="detailPhone">+62 812-3456-7890</dd>
                       </div>
                       <div class="data-pair">
-                        <dt>Mother's Maiden Name:</dt>
-                        <dd><em id="detailMotherName">Siti Aminah</em> <span class="badge badge-danger">High Fraud Risk Field</span></dd>
+                        <dt>Mother's Maiden Name</dt>
+                        <dd><em id="detailMotherName">Siti Aminah</em> <span class="badge badge-danger">High Fraud Risk</span></dd>
                       </div>
                     </dl>
                   </div>
@@ -390,23 +598,23 @@
                   <div class="tier-card-body">
                     <dl class="data-pair-list">
                       <div class="data-pair">
-                        <dt>Disputed Amount:</dt>
+                        <dt>Disputed Amount</dt>
                         <dd class="text-amount" id="detailDisputedAmount">IDR 2,500,000</dd>
                       </div>
                       <div class="data-pair">
-                        <dt>16-Digit Card PAN:</dt>
+                        <dt>16-Digit Card PAN</dt>
                         <dd><code id="detailCardPan">5243-6200-1122-3344</code></dd>
                       </div>
                       <div class="data-pair">
-                        <dt>Bank Account Number:</dt>
+                        <dt>Bank Account Number</dt>
                         <dd><code id="detailAccountNum">123-00-9876543-2</code></dd>
                       </div>
                       <div class="data-pair">
-                        <dt>8-Byte ISO 8583 ATM STAN:</dt>
+                        <dt>8-Byte ISO 8583 ATM STAN</dt>
                         <dd><code id="detailAtmStan">STAN8841</code> <span class="badge badge-info">EPP 8-Byte Block</span></dd>
                       </div>
                       <div class="data-pair narrative-pair">
-                        <dt>Incident Narrative:</dt>
+                        <dt>Incident Narrative</dt>
                         <dd id="detailNarrative">Account debited IDR 2,500,000 at ATM Nusantara Sudirman Booth 04, but cash shutter jammed and zero cash was dispensed.</dd>
                       </div>
                     </dl>
@@ -419,11 +627,11 @@
               <div class="media-attachments-section">
                 <div class="section-title-row">
                   <h4>Mandatory Encrypted Evidentiary Media (3 Payload Scales)</h4>
-                  <span class="section-hint">Decrypted seamlessly in RAM via active cipher: <strong id="activeCipherMediaLabel">AES-256-CBC</strong></span>
+                  <span class="section-hint">Decrypted in RAM via active cipher: <strong id="activeCipherMediaLabel">AES-256-CBC</strong></span>
                 </div>
 
                 <div class="attachments-grid">
-                  
+
                   <!-- ATTACHMENT 1: Scanned Identity Document (id_scan) -->
                   <div class="attachment-card" id="attachCardIdScan">
                     <div class="attachment-header">
@@ -440,10 +648,12 @@
                     </div>
                     <div class="attachment-actions">
                       <a id="btnDownloadIdScan" href="#" class="btn btn-sm btn-primary" download>
-                        ⬇️ Download Decrypted
+                        <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-download"></use></svg>
+                        Download Decrypted
                       </a>
                       <button type="button" class="btn btn-sm btn-outline-danger btn-tamper-test" data-category="id_scan" title="Simulate 1-bit memory corruption on ciphertext">
-                        🛡️ Simulate Bit-Flip Attack
+                        <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-shield-alert"></use></svg>
+                        Simulate Bit-Flip Attack
                       </button>
                     </div>
                   </div>
@@ -455,7 +665,9 @@
                       <h5>2. Bank e-Statement / Affidavit</h5>
                     </div>
                     <div class="attachment-preview office-doc-preview">
-                      <div class="doc-icon-preview">📑</div>
+                      <div class="doc-icon-preview" aria-hidden="true">
+                        <svg class="icon icon-xl" aria-hidden="true"><use href="#icon-file-text"></use></svg>
+                      </div>
                       <div class="doc-preview-info">
                         <strong id="nameOfficeDoc">bank_dispute_statement.pdf</strong>
                         <p id="sizeOfficeDoc">~1.8 MB (PDF / XLSX Ledger)</p>
@@ -468,10 +680,12 @@
                     </div>
                     <div class="attachment-actions">
                       <a id="btnDownloadOfficeDoc" href="#" class="btn btn-sm btn-primary" download>
-                        ⬇️ Download Decrypted
+                        <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-download"></use></svg>
+                        Download Decrypted
                       </a>
                       <button type="button" class="btn btn-sm btn-outline-danger btn-tamper-test" data-category="office_doc" title="Simulate 1-bit memory corruption on ciphertext">
-                        🛡️ Simulate Bit-Flip Attack
+                        <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-shield-alert"></use></svg>
+                        Simulate Bit-Flip Attack
                       </button>
                     </div>
                   </div>
@@ -494,10 +708,12 @@
                     </div>
                     <div class="attachment-actions">
                       <a id="btnDownloadVideo" href="#" class="btn btn-sm btn-primary" download>
-                        ⬇️ Download Decrypted
+                        <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-download"></use></svg>
+                        Download Decrypted
                       </a>
                       <button type="button" class="btn btn-sm btn-outline-danger btn-tamper-test" data-category="video_evidence" title="Simulate 1-bit memory corruption on ciphertext">
-                        🛡️ Simulate Bit-Flip Attack
+                        <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-shield-alert"></use></svg>
+                        Simulate Bit-Flip Attack
                       </button>
                     </div>
                   </div>
@@ -506,11 +722,10 @@
               </div>
 
               <!-- Per-Field & Per-File Cipher Storage Overhead Comparison Table -->
-              <!-- Mandatory modern-web-guidance: responsive-table -->
               <div class="comparison-section">
                 <div class="section-title-row">
-                  <h4>Cryptographic Storage &amp; Padding Overhead Breakdown for this Case</h4>
-                  <span class="section-hint">Demonstrates DES-CBC's 33%–50% compactness on 8B/16B fields vs. AES-256 dominance on media</span>
+                  <h4>Cryptographic Storage &amp; Padding Overhead Breakdown</h4>
+                  <span class="section-hint">DES-CBC 33%–50% compactness on 8B/16B fields vs. AES-256 dominance on bulk media</span>
                 </div>
 
                 <div tabindex="0" role="region" aria-labelledby="caseComparisonTableCaption" class="table-wrapper">
@@ -589,7 +804,7 @@
       </div>
 
       <!-- ======================================================== -->
-      <!-- TAB 2: SUBMIT NEW ATM DISPUTE & E-KYC DOSSIER           -->
+      <!-- TAB 2: SUBMIT NEW ATM DISPUTE & E-KYC DOSSIER            -->
       <!-- ======================================================== -->
       <div id="tabNewCasePanel" role="tabpanel" aria-labelledby="tabNewCaseBtn" class="portal-tab-panel hidden">
         <div class="form-container-card">
@@ -598,86 +813,89 @@
             <p>Every field and document is encrypted into your vault via AES-256, DES, and RC4 with Encrypt-then-MAC (HMAC-SHA256).</p>
           </div>
 
-          <!-- Mandatory modern-web-guidance: autofill & validate-input-after-interaction -->
           <form id="newCaseForm" novalidate enctype="multipart/form-data">
-            
+
             <!-- Tier 1 Section -->
             <fieldset class="form-fieldset">
               <legend class="fieldset-legend">UU PDP Tier 1: General Personal Data</legend>
               <div class="form-grid-2">
-                
+
                 <div class="field">
                   <label for="caseFullName">Customer Full Name (as per KTP)</label>
                   <span id="caseFullNameHint" class="hint">Format: Official legal name</span>
-                  <input 
-                    type="text" 
-                    id="caseFullName" 
-                    name="full_name" 
-                    required 
-                    autocomplete="name" 
+                  <input
+                    type="text"
+                    id="caseFullName"
+                    name="full_name"
+                    required
+                    autocomplete="name"
                     aria-describedby="caseFullNameHint"
                     aria-errormessage="caseFullNameError"
                     placeholder="e.g. Siti Nurhaliza"
                   >
                   <div id="caseFullNameError" class="error-msg" role="alert">
-                    <span aria-hidden="true">❌</span> Please enter the customer's full legal name.
+                    <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-x-circle"></use></svg>
+                    <span>Please enter the customer's full legal name.</span>
                   </div>
                 </div>
 
                 <div class="field">
                   <label for="caseNik">16-Digit NIK (Nomor Induk Kependudukan)</label>
                   <span id="caseNikHint" class="hint">Format: Exactly 16 digits</span>
-                  <input 
-                    type="text" 
-                    id="caseNik" 
-                    name="nik" 
-                    required 
-                    inputmode="numeric" 
-                    pattern="[0-9]{16}" 
-                    maxlength="16" 
-                    autocomplete="off" 
+                  <input
+                    type="text"
+                    id="caseNik"
+                    name="nik"
+                    required
+                    inputmode="numeric"
+                    pattern="[0-9]{16}"
+                    maxlength="16"
+                    autocomplete="off"
                     aria-describedby="caseNikHint"
                     aria-errormessage="caseNikError"
                     placeholder="e.g. 3171012304920005"
                   >
                   <div id="caseNikError" class="error-msg" role="alert">
-                    <span aria-hidden="true">❌</span> NIK must be exactly 16 numeric digits.
+                    <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-x-circle"></use></svg>
+                    <span>NIK must be exactly 16 numeric digits.</span>
                   </div>
                 </div>
 
                 <div class="field">
                   <label for="casePhone">Phone Number</label>
                   <span id="casePhoneHint" class="hint">Format: Indonesian mobile number (+62...)</span>
-                  <input 
-                    type="tel" 
-                    id="casePhone" 
-                    name="phone" 
-                    required 
-                    autocomplete="tel" 
+                  <input
+                    type="tel"
+                    id="casePhone"
+                    name="phone"
+                    required
+                    autocomplete="tel"
                     aria-describedby="casePhoneHint"
                     aria-errormessage="casePhoneError"
                     placeholder="e.g. +62 812-3456-7890"
                   >
                   <div id="casePhoneError" class="error-msg" role="alert">
-                    <span aria-hidden="true">❌</span> Please enter a valid telephone number.
+                    <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-x-circle"></use></svg>
+                    <span>Please enter a valid telephone number.</span>
                   </div>
                 </div>
 
                 <div class="field">
                   <label for="caseMotherName">Mother's Maiden Name (Nama Gadis Ibu Kandung)</label>
                   <span id="caseMotherNameHint" class="hint">Mandatory banking authentication verification field</span>
-                  <input 
-                    type="text" 
-                    id="caseMotherName" 
-                    name="mothers_maiden_name" 
-                    required 
-                    autocomplete="off" 
+                  <input
+                    type="text"
+                    id="caseMotherName"
+                    name="mothers_maiden_name"
+                    required
+                    autocomplete="off"
                     aria-describedby="caseMotherNameHint"
                     aria-errormessage="caseMotherNameError"
                     placeholder="e.g. Aminah Binti Hasan"
                   >
                   <div id="caseMotherNameError" class="error-msg" role="alert">
-                    <span aria-hidden="true">❌</span> Mother's maiden name is required for banking identity verification.
+                    <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-x-circle"></use></svg>
+                    <span>Mother's maiden name is required for banking identity verification.</span>
                   </div>
                 </div>
 
@@ -688,85 +906,89 @@
             <fieldset class="form-fieldset">
               <legend class="fieldset-legend">UU PDP Tier 2: Specific Financial &amp; ATM Transaction Data</legend>
               <div class="form-grid-2">
-                
+
                 <div class="field">
                   <label for="caseCardPan">16-Digit ATM Card PAN (Primary Account Number)</label>
                   <span id="caseCardPanHint" class="hint">Format: 16 numeric digits on card face</span>
-                  <input 
-                    type="text" 
-                    id="caseCardPan" 
-                    name="card_pan" 
-                    required 
-                    inputmode="numeric" 
-                    pattern="[0-9]{16}" 
-                    maxlength="16" 
-                    autocomplete="cc-number" 
+                  <input
+                    type="text"
+                    id="caseCardPan"
+                    name="card_pan"
+                    required
+                    inputmode="numeric"
+                    pattern="[0-9]{16}"
+                    maxlength="16"
+                    autocomplete="cc-number"
                     aria-describedby="caseCardPanHint"
                     aria-errormessage="caseCardPanError"
                     placeholder="e.g. 5243620011223344"
                   >
                   <div id="caseCardPanError" class="error-msg" role="alert">
-                    <span aria-hidden="true">❌</span> Card PAN must be exactly 16 numeric digits.
+                    <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-x-circle"></use></svg>
+                    <span>Card PAN must be exactly 16 numeric digits.</span>
                   </div>
                 </div>
 
                 <div class="field">
                   <label for="caseAccountNum">Bank Account Number</label>
                   <span id="caseAccountNumHint" class="hint">Format: 10-15 digit banking account number</span>
-                  <input 
-                    type="text" 
-                    id="caseAccountNum" 
-                    name="account_number" 
-                    required 
-                    inputmode="numeric" 
-                    pattern="[0-9]{10,15}" 
-                    maxlength="15" 
-                    autocomplete="off" 
+                  <input
+                    type="text"
+                    id="caseAccountNum"
+                    name="account_number"
+                    required
+                    inputmode="numeric"
+                    pattern="[0-9]{10,15}"
+                    maxlength="15"
+                    autocomplete="off"
                     aria-describedby="caseAccountNumHint"
                     aria-errormessage="caseAccountNumError"
                     placeholder="e.g. 1230098765432"
                   >
                   <div id="caseAccountNumError" class="error-msg" role="alert">
-                    <span aria-hidden="true">❌</span> Please enter a valid 10 to 15 digit bank account number.
+                    <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-x-circle"></use></svg>
+                    <span>Please enter a valid 10 to 15 digit bank account number.</span>
                   </div>
                 </div>
 
                 <div class="field">
                   <label for="caseAtmStan">8-Byte ISO 8583 ATM STAN (Audit Number)</label>
                   <span id="caseAtmStanHint" class="hint">Format: Up to 8 ASCII bytes (ANSI X9.8 ATM EPP reference)</span>
-                  <input 
-                    type="text" 
-                    id="caseAtmStan" 
-                    name="atm_stan" 
-                    required 
-                    maxlength="8" 
-                    autocomplete="off" 
+                  <input
+                    type="text"
+                    id="caseAtmStan"
+                    name="atm_stan"
+                    required
+                    maxlength="8"
+                    autocomplete="off"
                     aria-describedby="caseAtmStanHint"
                     aria-errormessage="caseAtmStanError"
                     placeholder="e.g. STAN8841"
                   >
                   <div id="caseAtmStanError" class="error-msg" role="alert">
-                    <span aria-hidden="true">❌</span> ATM STAN reference is required (up to 8 characters).
+                    <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-x-circle"></use></svg>
+                    <span>ATM STAN reference is required (up to 8 characters).</span>
                   </div>
                 </div>
 
                 <div class="field">
                   <label for="caseDisputedAmount">Disputed Amount (IDR)</label>
                   <span id="caseDisputedAmountHint" class="hint">Format: Positive integer amount in Indonesian Rupiah</span>
-                  <input 
-                    type="number" 
-                    id="caseDisputedAmount" 
-                    name="disputed_amount" 
-                    required 
-                    min="50000" 
-                    step="50000" 
-                    inputmode="numeric" 
+                  <input
+                    type="number"
+                    id="caseDisputedAmount"
+                    name="disputed_amount"
+                    required
+                    min="50000"
+                    step="50000"
+                    inputmode="numeric"
                     aria-describedby="caseDisputedAmountHint"
                     aria-errormessage="caseDisputedAmountError"
                     placeholder="e.g. 2500000"
                   >
                   <div id="caseDisputedAmountError" class="error-msg" role="alert">
-                    <span aria-hidden="true">❌</span> Enter a valid disputed amount (minimum IDR 50,000).
+                    <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-x-circle"></use></svg>
+                    <span>Enter a valid disputed amount (minimum IDR 50,000).</span>
                   </div>
                 </div>
 
@@ -775,17 +997,18 @@
               <div class="field field-full">
                 <label for="caseNarrative">ATM Incident Narrative &amp; Fraud Summary</label>
                 <span id="caseNarrativeHint" class="hint">Describe what happened at the ATM machine (cash-not-dispensed, card skimming, shutter jam)</span>
-                <textarea 
-                  id="caseNarrative" 
-                  name="incident_narrative" 
-                  rows="3" 
-                  required 
+                <textarea
+                  id="caseNarrative"
+                  name="incident_narrative"
+                  rows="3"
+                  required
                   aria-describedby="caseNarrativeHint"
                   aria-errormessage="caseNarrativeError"
                   placeholder="Provide date, time, ATM location, and observed error messages..."
                 ></textarea>
                 <div id="caseNarrativeError" class="error-msg" role="alert">
-                  <span aria-hidden="true">❌</span> Incident narrative cannot be empty.
+                  <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-x-circle"></use></svg>
+                  <span>Incident narrative cannot be empty.</span>
                 </div>
               </div>
             </fieldset>
@@ -794,55 +1017,58 @@
             <fieldset class="form-fieldset">
               <legend class="fieldset-legend">Mandatory Evidentiary Media Attachments</legend>
               <div class="form-grid-3">
-                
+
                 <div class="field">
                   <label for="fileIdScan">1. Scanned KTP / ID Card</label>
                   <span id="fileIdScanHint" class="hint">Accepts: JPG, PNG, PDF (Max 5MB)</span>
-                  <input 
-                    type="file" 
-                    id="fileIdScan" 
-                    name="id_scan" 
-                    required 
-                    accept="image/jpeg,image/png,application/pdf" 
+                  <input
+                    type="file"
+                    id="fileIdScan"
+                    name="id_scan"
+                    required
+                    accept="image/jpeg,image/png,application/pdf"
                     aria-describedby="fileIdScanHint"
                     aria-errormessage="fileIdScanError"
                   >
                   <div id="fileIdScanError" class="error-msg" role="alert">
-                    <span aria-hidden="true">❌</span> Scanned identity document is required.
+                    <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-x-circle"></use></svg>
+                    <span>Scanned identity document is required.</span>
                   </div>
                 </div>
 
                 <div class="field">
                   <label for="fileOfficeDoc">2. Bank Statement / Affidavit</label>
                   <span id="fileOfficeDocHint" class="hint">Accepts: PDF, DOCX, XLSX (Max 10MB)</span>
-                  <input 
-                    type="file" 
-                    id="fileOfficeDoc" 
-                    name="office_doc" 
-                    required 
-                    accept=".pdf,.docx,.xlsx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" 
+                  <input
+                    type="file"
+                    id="fileOfficeDoc"
+                    name="office_doc"
+                    required
+                    accept=".pdf,.docx,.xlsx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
                     aria-describedby="fileOfficeDocHint"
                     aria-errormessage="fileOfficeDocError"
                   >
                   <div id="fileOfficeDocError" class="error-msg" role="alert">
-                    <span aria-hidden="true">❌</span> Bank e-statement or dispute form is required.
+                    <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-x-circle"></use></svg>
+                    <span>Bank e-statement or dispute form is required.</span>
                   </div>
                 </div>
 
                 <div class="field">
                   <label for="fileVideo">3. ATM CCTV / e-KYC Video</label>
                   <span id="fileVideoHint" class="hint">Accepts: MP4, WebM (Max 50MB)</span>
-                  <input 
-                    type="file" 
-                    id="fileVideo" 
-                    name="video_evidence" 
-                    required 
-                    accept="video/mp4,video/webm" 
+                  <input
+                    type="file"
+                    id="fileVideo"
+                    name="video_evidence"
+                    required
+                    accept="video/mp4,video/webm"
                     aria-describedby="fileVideoHint"
                     aria-errormessage="fileVideoError"
                   >
                   <div id="fileVideoError" class="error-msg" role="alert">
-                    <span aria-hidden="true">❌</span> Video evidence is required for ATM dispute validation.
+                    <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-x-circle"></use></svg>
+                    <span>Video evidence is required for ATM dispute validation.</span>
                   </div>
                 </div>
 
@@ -853,7 +1079,8 @@
 
             <div class="form-submit-row">
               <button type="submit" id="btnSubmitNewCase" class="btn btn-primary btn-lg">
-                🔐 Encrypt with Tri-Cipher Pipeline &amp; Save to Vault
+                <svg class="icon" aria-hidden="true"><use href="#icon-lock"></use></svg>
+                Encrypt with Tri-Cipher Pipeline &amp; Save to Vault
               </button>
             </div>
           </form>
@@ -861,23 +1088,24 @@
       </div>
 
       <!-- ======================================================== -->
-      <!-- TAB 3: EMPIRICAL BENCHMARK & SCENARIO ANALYSIS          -->
+      <!-- TAB 3: EMPIRICAL BENCHMARK & SCENARIO ANALYSIS           -->
       <!-- ======================================================== -->
       <div id="tabBenchPanel" role="tabpanel" aria-labelledby="tabBenchBtn" class="portal-tab-panel hidden">
-        
+
         <!-- Benchmark Run Bar -->
         <div class="bench-control-card">
           <div class="bench-control-text">
             <h3>Empirical Cryptographic Benchmark &amp; Telemetry Suite</h3>
             <p>
-              Executes high-precision in-memory measurements ($N \ge 10$ warm-up iterations via <code>perf_counter_ns</code>) 
-              across all four banking data types: <strong>Short Banking Fields</strong>, <strong>Scanned KTP (500 KB)</strong>, 
+              Executes high-precision in-memory measurements (warm-up + multi-iteration runs via <code>perf_counter_ns</code>)
+              across all four banking data types: <strong>Short Banking Fields</strong>, <strong>Scanned KTP (500 KB)</strong>,
               <strong>Office e-Statements (2 MB)</strong>, and <strong>ATM CCTV Video (8 MB)</strong>.
             </p>
           </div>
           <div class="bench-control-actions">
-            <button type="button" id="btnRunBenchmark" class="btn btn-success btn-lg">
-              🚀 Run Live Multi-Iteration Cipher Benchmark
+            <button type="button" id="btnRunBenchmark" class="btn btn-primary btn-lg">
+              <svg class="icon" aria-hidden="true"><use href="#icon-play"></use></svg>
+              Run Live Multi-Iteration Benchmark
             </button>
           </div>
         </div>
@@ -899,10 +1127,10 @@
               <h4>Short Banking Field Block Alignment &amp; Expansion (Bytes)</h4>
             </div>
             <p class="bench-card-desc">
-              Demonstrates why 64-bit DES survived in physical ATMs: 8-byte STANs and 16-byte PANs align perfectly with 
+              Demonstrates why 64-bit DES survived in physical ATMs: 8-byte STANs and 16-byte PANs align with
               DES's 8-byte block size, generating 33%–50% smaller total ciphertext + IV payloads than 16-byte AES-CBC.
             </p>
-            
+
             <!-- Visual Bar Overhead Representation -->
             <div class="overhead-bars-container">
               <div class="overhead-bar-item">
@@ -924,7 +1152,6 @@
               </div>
             </div>
 
-            <!-- Mandatory modern-web-guidance: responsive-table -->
             <div tabindex="0" role="region" aria-labelledby="shortFieldTableCaption" class="table-wrapper">
               <table class="table-responsive-cards" id="shortFieldTable">
                 <caption id="shortFieldTableCaption">Short Banking Field Size &amp; Padding Expansion</caption>
@@ -983,8 +1210,8 @@
               <h4>Throughput (MB/s) Across the 4 Banking Payload Scales</h4>
             </div>
             <p class="bench-card-desc">
-              Hardware acceleration (AES-NI) propels AES to &gt;1,100 MB/s, whereas DES's software bit-permutations 
-              throttle to ~28 MB/s on large ATM CCTV videos, creating unacceptable server CPU bottlenecks.
+              Hardware acceleration (AES-NI) propels AES well beyond software ciphers, whereas DES's software bit-permutations
+              throttle severely on large ATM CCTV videos, creating server CPU bottlenecks.
             </p>
 
             <!-- Visual Throughput Chart -->
@@ -1015,7 +1242,6 @@
               </div>
             </div>
 
-            <!-- Mandatory modern-web-guidance: responsive-table -->
             <div tabindex="0" role="region" aria-labelledby="throughputTableCaption" class="table-wrapper">
               <table class="table-responsive-cards" id="throughputTable">
                 <caption id="throughputTableCaption">Throughput and Latency Across Ciphers and Data Types</caption>
@@ -1069,87 +1295,93 @@
               <h4>Video Scrubbing Random-Access Seek Latency (HTTP Range 75% Offset)</h4>
             </div>
             <p class="bench-card-desc">
-              When an anti-fraud investigator scrubs forward on a 50 MB ATM CCTV recording to inspect the exact moment 
-              of cash withdrawal, block ciphers (AES/DES) perform an instant $O(1)$ seek using the prior block as the IV. 
-              In contrast, stream ciphers (RC4) must linearly generate and discard all keystream bytes from byte 0 ($O(N)$), causing severe lag!
+              When an anti-fraud investigator scrubs forward on an ATM CCTV recording to inspect the exact moment
+              of cash withdrawal, block ciphers (AES/DES) perform an instant <code>O(1)</code> seek using the prior block as the IV.
+              In contrast, stream ciphers (RC4) must linearly generate and discard all keystream bytes from byte 0 (<code>O(N)</code>).
             </p>
 
             <div class="seek-comparison-box">
               <div class="seek-card seek-aes">
                 <h5>AES-256-CBC</h5>
                 <div class="seek-metric">0.08 ms</div>
-                <div class="seek-complexity">$O(1)$ Instant Block Seek</div>
-                <p>Reads preceding 16-byte block as IV. Perfect for smooth HTML5 video scrubbing.</p>
+                <div class="seek-complexity"><code>O(1)</code> Instant Block Seek</div>
+                <p>Reads preceding 16-byte block as IV. Ideal for responsive HTML5 video scrubbing.</p>
               </div>
 
               <div class="seek-card seek-des">
                 <h5>DES-CBC</h5>
                 <div class="seek-metric">0.14 ms</div>
-                <div class="seek-complexity">$O(1)$ Instant Block Seek</div>
+                <div class="seek-complexity"><code>O(1)</code> Instant Block Seek</div>
                 <p>Reads preceding 8-byte block as IV. Instant seek, though slow on full decryption.</p>
               </div>
 
               <div class="seek-card seek-rc4">
                 <h5>RC4-Stream</h5>
                 <div class="seek-metric">42.8 ms (535&times; Slower)</div>
-                <div class="seek-complexity">$O(N)$ Linear Keystream Discard</div>
-                <p>Cannot jump forward without generating 37.5 MB of keystream. Unsuitable for video scrubbing.</p>
+                <div class="seek-complexity"><code>O(N)</code> Linear Keystream Discard</div>
+                <p>Cannot jump forward without discarding prior keystream bytes. Unsuitable for video scrubbing.</p>
               </div>
             </div>
           </div>
 
-          <!-- 4. Scenario Interpretation Cards (What the Numbers Tell the Bank) -->
+          <!-- 4. Scenario Interpretation Cards -->
           <div class="scenario-interpretations">
-            <h4 class="interpretations-title">Scenario Synthesis: What the Cryptographic Evidence Tells the Bank</h4>
-            
+            <h4 class="interpretations-title">Scenario Synthesis: Architectural Takeaways</h4>
+
             <div class="interpretations-grid">
-              
+
               <div class="interp-card">
                 <div class="interp-header">
-                  <span class="interp-icon">🏛️</span>
+                  <span class="interp-icon-box icon-box-amber" aria-hidden="true">
+                    <svg class="icon" aria-hidden="true"><use href="#icon-landmark"></use></svg>
+                  </span>
                   <h5>1. Why DES Survived for Decades in ATM Networks</h5>
                 </div>
                 <p>
-                  In physical ATMs transmitting 8-byte PIN blocks, 6-digit trace numbers, and 16-digit card numbers over 
-                  ISO 8583 / ANSI X9.8 lines, DES's 64-bit block matches the data size with <strong>33%–50% lower byte overhead</strong> 
-                  than AES-CBC and finishes in under 25 microseconds. Because the payload was small, banks experienced zero performance 
-                  penalties, cementing DES into global ATM hardware.
+                  In physical ATMs transmitting 8-byte PIN blocks, 6-digit trace numbers, and 16-digit card numbers over
+                  ISO 8583 / ANSI X9.8 lines, DES's 64-bit block matches the data size with <strong>33%–50% lower byte overhead</strong>
+                  than AES-CBC and finishes in under 25 microseconds, cementing DES into global ATM hardware.
                 </p>
               </div>
 
               <div class="interp-card">
                 <div class="interp-header">
-                  <span class="interp-icon">⚠️</span>
+                  <span class="interp-icon-box icon-box-red" aria-hidden="true">
+                    <svg class="icon" aria-hidden="true"><use href="#icon-alert-triangle"></use></svg>
+                  </span>
                   <h5>2. Why DES Collapses in Modern Customer Portals</h5>
                 </div>
                 <p>
-                  When migrating to modern e-KYC and digital banking, customers upload 500 KB KTP scans, 2 MB e-statements, 
-                  and 8–50 MB ATM CCTV footage. In software, DES takes <strong>over 40&times; more CPU cycles</strong> than hardware-accelerated 
-                  AES-NI, locking server threads for hundreds of milliseconds. Coupled with DES's 56-bit key exhaustibility and 
-                  Sweet32 64-bit block collision vulnerability, DES is strictly disqualified for digital customer data.
+                  In modern e-KYC and digital banking, customers upload 500 KB KTP scans, 2 MB e-statements,
+                  and 8–50 MB ATM CCTV footage. In software, DES consumes orders of magnitude more CPU cycles than hardware-accelerated
+                  AES-NI, while its 56-bit effective key and 64-bit Sweet32 collision limit disqualify it for customer vaults.
                 </p>
               </div>
 
               <div class="interp-card">
                 <div class="interp-header">
-                  <span class="interp-icon">🌊</span>
+                  <span class="interp-icon-box icon-box-teal" aria-hidden="true">
+                    <svg class="icon" aria-hidden="true"><use href="#icon-activity"></use></svg>
+                  </span>
                   <h5>3. Why RC4 Breaks Anti-Fraud Video Scrubbing</h5>
                 </div>
                 <p>
-                  While RC4 is fast in pure software (~400 MB/s) and adds zero padding bytes, its internal state machine cannot 
-                  seek arbitrarily. Investigating ATM fraud requires scrubbing to arbitrary video offsets via HTTP 206 Partial Content. 
-                  RC4 requires discarding gigabytes of keystream ($O(N)$), whereas block ciphers resume instantly ($O(1)$).
+                  While RC4 is fast sequentially and adds zero padding bytes, its internal state machine cannot
+                  seek arbitrarily. Investigating ATM fraud requires scrubbing to arbitrary video offsets via HTTP 206 Partial Content.
+                  RC4 requires discarding prior keystream (<code>O(N)</code>), whereas block ciphers resume in constant time (<code>O(1)</code>).
                 </p>
               </div>
 
               <div class="interp-card">
                 <div class="interp-header">
-                  <span class="interp-icon">🔒</span>
+                  <span class="interp-icon-box icon-box-blue" aria-hidden="true">
+                    <svg class="icon" aria-hidden="true"><use href="#icon-shield-check"></use></svg>
+                  </span>
                   <h5>4. Why AES-256 + HMAC-SHA256 is the Bank's Mandate</h5>
                 </div>
                 <p>
-                  AES-256 paired with Encrypt-then-MAC (HMAC-SHA256) fulfills <strong>UU PDP Art. 35</strong> obligations by 
-                  guaranteeing confidentiality, $O(1)$ video streaming, and non-negotiable tamper detection that prevents attackers 
+                  AES-256 paired with Encrypt-then-MAC (HMAC-SHA256) fulfills <strong>UU PDP Art. 35</strong> obligations by
+                  guaranteeing confidentiality, <code>O(1)</code> video streaming, and strict tamper detection that prevents attackers
                   from altering transaction ledgers, dispute amounts, or customer identity records.
                 </p>
               </div>
@@ -1170,7 +1402,10 @@
         <div class="sharing-identity-card">
           <div class="sharing-identity-info">
             <div class="sharing-identity-header">
-              <span class="badge badge-info">RSA-2048 + RSA-OAEP (SHA-256) + AES-256-GCM</span>
+              <span class="badge badge-rsa-light">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-key"></use></svg>
+                RSA-2048 &bull; RSA-OAEP (SHA-256) &bull; AES-256-GCM
+              </span>
               <h3>Secure Out-of-Band Case Sharing &amp; Key Exchange</h3>
             </div>
             <p class="sharing-identity-desc">
@@ -1180,12 +1415,16 @@
             <div class="my-fingerprint-box">
               <span class="fp-label">Your RSA-2048 Public Key Fingerprint (SHA-256):</span>
               <code id="sharingMyFingerprint" class="fp-code">Loading...</code>
-              <button type="button" id="btnCopyMyFingerprint" class="btn btn-sm btn-secondary">📋 Copy Fingerprint</button>
+              <button type="button" id="btnCopyMyFingerprint" class="btn btn-sm btn-outline">
+                <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-copy"></use></svg>
+                Copy Fingerprint
+              </button>
             </div>
           </div>
           <div class="sharing-identity-actions">
-            <button type="button" id="btnRefreshSharing" class="btn btn-primary btn-sm">
-              🔄 Refresh Directory &amp; Requests
+            <button type="button" id="btnRefreshSharing" class="btn btn-outline btn-sm">
+              <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-refresh"></use></svg>
+              Refresh Directory &amp; Requests
             </button>
           </div>
         </div>
@@ -1212,7 +1451,8 @@
                   <option value="">-- Loading shareable cases directory... --</option>
                 </select>
                 <div id="shareTargetCaseError" class="error-msg" role="alert">
-                  <span aria-hidden="true">❌</span> Please select a case from the directory.
+                  <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-x-circle"></use></svg>
+                  <span>Please select a case from the directory.</span>
                 </div>
               </div>
 
@@ -1229,7 +1469,8 @@
                   placeholder="e.g. Joint fraud investigation &amp; OJK audit verification"
                 >
                 <div id="shareRequestReasonError" class="error-msg" role="alert">
-                  <span aria-hidden="true">❌</span> Please provide a brief reason for your access request.
+                  <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-x-circle"></use></svg>
+                  <span>Please provide a brief reason for your access request.</span>
                 </div>
               </div>
             </div>
@@ -1243,7 +1484,8 @@
 
             <div class="share-form-actions">
               <button type="submit" id="btnSubmitShareRequest" class="btn btn-primary">
-                📨 Request Access
+                <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-send"></use></svg>
+                Request Access
               </button>
             </div>
           </form>
@@ -1301,16 +1543,20 @@
   <!-- ======================================================== -->
 
   <!-- Modal 1: Raw Zero-Plaintext Vault Inspector Dialog -->
-  <!-- Mandatory modern-web-guidance: light-dismiss-a-dialog with closedby="any" -->
   <dialog id="vaultInspectorDialog" closedby="any" aria-labelledby="inspectorDialogTitle">
     <div class="dialog-content">
       <div class="dialog-header">
-        <h3 id="inspectorDialogTitle">🔍 Raw Zero-Plaintext Storage Inspector</h3>
-        <button type="button" class="dialog-close-btn" onclick="document.getElementById('vaultInspectorDialog').close()" aria-label="Close dialog">✕</button>
+        <h3 id="inspectorDialogTitle">
+          <svg class="icon icon-md" aria-hidden="true"><use href="#icon-search"></use></svg>
+          Raw Zero-Plaintext Storage Inspector
+        </h3>
+        <button type="button" class="dialog-close-btn" onclick="document.getElementById('vaultInspectorDialog').close()" aria-label="Close dialog">
+          <svg class="icon" aria-hidden="true"><use href="#icon-x"></use></svg>
+        </button>
       </div>
       <div class="dialog-body">
         <p class="dialog-desc">
-          Verification of <strong>Zero-Plaintext-at-Rest</strong>: The database persistence layer stores exclusively 
+          Verification of <strong>Zero-Plaintext-at-Rest</strong>: The database persistence layer stores exclusively
           non-identifying Tier 0 routing metadata alongside encrypted ciphertexts, IVs, salts, and HMAC tags.
         </p>
 
@@ -1338,16 +1584,22 @@
   </dialog>
 
   <!-- Modal 2: Tamper-Attack Verification Result Dialog -->
-  <!-- Mandatory modern-web-guidance: light-dismiss-a-dialog with closedby="any" -->
   <dialog id="tamperResultDialog" closedby="any" aria-labelledby="tamperDialogTitle">
     <div class="dialog-content">
       <div class="dialog-header header-alert">
-        <h3 id="tamperDialogTitle">🛡️ Cryptographic Tamper Test: Bit-Flip Attack</h3>
-        <button type="button" class="dialog-close-btn" onclick="document.getElementById('tamperResultDialog').close()" aria-label="Close dialog">✕</button>
+        <h3 id="tamperDialogTitle">
+          <svg class="icon icon-md" aria-hidden="true"><use href="#icon-shield-alert"></use></svg>
+          Cryptographic Tamper Test: Bit-Flip Attack
+        </h3>
+        <button type="button" class="dialog-close-btn" onclick="document.getElementById('tamperResultDialog').close()" aria-label="Close dialog">
+          <svg class="icon" aria-hidden="true"><use href="#icon-x"></use></svg>
+        </button>
       </div>
       <div class="dialog-body">
         <div class="tamper-status-box" id="tamperStatusBox">
-          <div class="tamper-icon">🛡️</div>
+          <div class="tamper-icon-wrap" aria-hidden="true">
+            <svg class="icon icon-lg" aria-hidden="true"><use href="#icon-shield-alert"></use></svg>
+          </div>
           <div class="tamper-summary">
             <strong id="tamperSummaryTitle">Integrity Verification Triggered</strong>
             <p id="tamperSummaryText">Simulating 1-bit memory corruption on ciphertext before decryption...</p>
@@ -1356,39 +1608,39 @@
 
         <div class="tamper-details-list">
           <div class="tamper-detail-row">
-            <span>Target Payload:</span>
+            <span>Target Payload</span>
             <strong id="tamperTargetPayload">Scanned KTP Document (id_scan)</strong>
           </div>
           <div class="tamper-detail-row">
-            <span>Cipher Tested:</span>
+            <span>Cipher Tested</span>
             <code id="tamperCipher">AES-256-CBC</code>
           </div>
           <div class="tamper-detail-row">
-            <span>Tamper Action:</span>
+            <span>Tamper Action</span>
             <code>XOR 0x01 at Byte Offset 64 (Ciphertext)</code>
           </div>
           <div class="tamper-detail-row">
-            <span>Integrity Check Mechanism:</span>
+            <span>Integrity Check Mechanism</span>
             <strong>Encrypt-then-MAC (HMAC-SHA256)</strong>
           </div>
           <div class="tamper-detail-row">
-            <span>Stored Record HMAC:</span>
+            <span>Stored Record HMAC</span>
             <code id="tamperExpectedHmac">e3b0c44298fc1c149afbf4c8996fb924...</code>
           </div>
           <div class="tamper-detail-row">
-            <span>Computed Tampered HMAC:</span>
+            <span>Computed Tampered HMAC</span>
             <code id="tamperCalculatedHmac" class="text-danger">7f83b1657ff1fc53b92dc18148a1d65d...</code>
           </div>
           <div class="tamper-detail-row outcome-row">
-            <span>Bank Security Outcome:</span>
+            <span>Bank Security Outcome</span>
             <span class="badge badge-success" id="tamperOutcomeBadge">Decryption Safely Aborted &bull; Tampering Refused</span>
           </div>
         </div>
 
         <p class="tamper-conclusion-text">
-          <strong>Why this matters to the Bank:</strong> Under UU PDP Art. 35 and POJK No. 22/2023, 
-          admitting altered financial documents or tampered CCTV frames into evidence without cryptographic detection 
-          creates massive liability. <code>HMAC-SHA256</code> verifies data integrity <em>before</em> any decryption 
+          <strong>Why this matters to the Bank:</strong> Under UU PDP Art. 35 and POJK No. 22/2023,
+          admitting altered financial documents or tampered CCTV frames into evidence without cryptographic detection
+          creates significant liability. <code>HMAC-SHA256</code> verifies data integrity <em>before</em> any decryption
           or processing takes place, stopping bit-flipping attacks completely.
         </p>
       </div>
@@ -1404,12 +1656,19 @@
   <dialog id="shareKeyModal" closedby="any" aria-labelledby="shareKeyModalTitle">
     <div class="dialog-content">
       <div class="dialog-header header-success">
-        <h3 id="shareKeyModalTitle">🔑 RSA-OAEP Encrypted Share Key Generated</h3>
-        <button type="button" class="dialog-close-btn" onclick="document.getElementById('shareKeyModal').close()" aria-label="Close dialog">✕</button>
+        <h3 id="shareKeyModalTitle">
+          <svg class="icon icon-md" aria-hidden="true"><use href="#icon-key"></use></svg>
+          RSA-OAEP Encrypted Share Key Generated
+        </h3>
+        <button type="button" class="dialog-close-btn" onclick="document.getElementById('shareKeyModal').close()" aria-label="Close dialog">
+          <svg class="icon" aria-hidden="true"><use href="#icon-x"></use></svg>
+        </button>
       </div>
       <div class="dialog-body">
         <div class="share-key-warning-box" role="alert">
-          <div class="warning-icon">⚠️</div>
+          <div class="warning-icon-wrap" aria-hidden="true">
+            <svg class="icon icon-lg" aria-hidden="true"><use href="#icon-alert-triangle"></use></svg>
+          </div>
           <div>
             <strong>Shown Only Once — Out-of-Band Delivery Required</strong>
             <p>
@@ -1421,15 +1680,15 @@
 
         <div class="tamper-details-list">
           <div class="tamper-detail-row">
-            <span>Case Reference:</span>
+            <span>Case Reference</span>
             <strong id="modalShareCaseRef">--</strong>
           </div>
           <div class="tamper-detail-row">
-            <span>Recipient Username:</span>
+            <span>Recipient Username</span>
             <strong id="modalShareRecipient">--</strong>
           </div>
           <div class="tamper-detail-row">
-            <span>Recipient RSA-2048 Fingerprint:</span>
+            <span>Recipient RSA-2048 Fingerprint</span>
             <code id="modalShareRecipientFp" class="fp-code-inline">--</code>
           </div>
         </div>
@@ -1442,13 +1701,16 @@
 
         <div class="share-delivery-actions">
           <button type="button" id="btnCopyShareKey" class="btn btn-primary">
-            📋 Copy to Clipboard
+            <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-copy"></use></svg>
+            Copy to Clipboard
           </button>
           <a id="btnDeliverWhatsApp" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-whatsapp">
-            💬 Send via WhatsApp
+            <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-message"></use></svg>
+            Send via WhatsApp
           </a>
           <a id="btnDeliverEmail" href="#" class="btn btn-email">
-            ✉️ Send via Email
+            <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-mail"></use></svg>
+            Send via Email
           </a>
         </div>
         <div id="copyShareKeyStatus" class="copy-status-msg hidden" role="status"></div>

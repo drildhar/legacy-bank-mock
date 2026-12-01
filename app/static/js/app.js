@@ -151,6 +151,11 @@ function escapeHtml(value) {
     .replace(/'/g, '&#39;');
 }
 
+function svgIcon(name, sizeClass = '') {
+  const cls = sizeClass ? `icon ${sizeClass}` : 'icon';
+  return `<svg class="${cls}" aria-hidden="true"><use href="#icon-${name}"></use></svg>`;
+}
+
 function shortenFingerprint(fp) {
   if (!fp || typeof fp !== 'string') return 'Unavailable';
   if (fp.length <= 26) return fp;
@@ -257,7 +262,9 @@ function renderAuthenticatedState() {
   const fp = AppState.currentUser && AppState.currentUser.public_key_fingerprint ? AppState.currentUser.public_key_fingerprint : null;
   const headerFpEl = document.getElementById('headerRsaFingerprint');
   if (headerFpEl) {
-    headerFpEl.textContent = fp ? `🔑 RSA: ${shortenFingerprint(fp)}` : '🔑 RSA: Initializing';
+    headerFpEl.innerHTML = fp
+      ? `${svgIcon('key', 'icon-sm')} RSA: ${escapeHtml(shortenFingerprint(fp))}`
+      : `${svgIcon('key', 'icon-sm')} RSA: Initializing`;
     headerFpEl.title = fp ? `RSA-2048 SHA-256 Fingerprint (click to copy):\n${fp}` : 'RSA-2048 public key fingerprint';
   }
   const sharingFpEl = document.getElementById('sharingMyFingerprint');
@@ -547,7 +554,7 @@ function renderCaseDetail(c, telemetry) {
     AppState.activeCipher === 'aes-256-cbc' ? '0.64' : (AppState.activeCipher === 'des-cbc' ? '14.82' : '1.18')
   );
   document.getElementById('telemetryTimeLabel').textContent = `Decryption: ${decryptTime} ms`;
-  document.getElementById('telemetryHmacLabel').textContent = '✅ HMAC-SHA256 Intact';
+  document.getElementById('telemetryHmacLabel').textContent = 'HMAC-SHA256 Intact';
 
   // Attachments Handling
   setupAttachmentDetails(c);
@@ -579,11 +586,11 @@ function setupAttachmentDetails(c) {
     imgPreview.classList.add('hidden');
     placeholderId.classList.remove('hidden');
     placeholderId.innerHTML = `
-      <div style="padding: 10px; text-align: center; color: #1e293b;">
-        <span style="font-size: 1.75rem;">🪪</span>
-        <div style="font-weight: 700; font-size: 0.8rem;">REPUBLIK INDONESIA - KTP</div>
-        <div style="font-size: 0.75rem; color: #64748b;">NIK: ${c.nik || '3171012304920005'}</div>
-        <div style="font-size: 0.7rem; color: #059669; margin-top: 4px;">✅ Decrypted via ${cipher.toUpperCase()}</div>
+      <div class="ktp-fallback-card">
+        <div class="ktp-fallback-icon">${svgIcon('id-card', 'icon-lg')}</div>
+        <div class="ktp-fallback-title">REPUBLIK INDONESIA — e-KTP</div>
+        <div class="ktp-fallback-nik">NIK: ${escapeHtml(c.nik || '3171012304920005')}</div>
+        <div class="ktp-fallback-status">${svgIcon('check-circle', 'icon-sm')} Decrypted via ${escapeHtml(cipher.toUpperCase())}</div>
       </div>
     `;
   };
@@ -719,7 +726,7 @@ async function handleNewCaseSubmit(e) {
   const btnSubmit = document.getElementById('btnSubmitNewCase');
   const originalText = btnSubmit.innerHTML;
   btnSubmit.disabled = true;
-  btnSubmit.innerHTML = '🔐 Encrypting with AES, DES &amp; RC4...';
+  btnSubmit.innerHTML = `${svgIcon('lock')} Encrypting with AES, DES &amp; RC4...`;
 
   const formData = new FormData(form);
 
@@ -944,9 +951,9 @@ async function loadSharingWorkspace() {
 
 function getStatusBadgeHtml(status) {
   const s = (status || 'PENDING').toUpperCase();
-  if (s === 'APPROVED') return '<span class="badge badge-success">✅ APPROVED</span>';
-  if (s === 'REVOKED') return '<span class="badge badge-danger">⛔ REVOKED</span>';
-  return '<span class="badge badge-warning">⏳ PENDING</span>';
+  if (s === 'APPROVED') return `<span class="badge badge-success">${svgIcon('check-circle', 'icon-sm')} APPROVED</span>`;
+  if (s === 'REVOKED') return `<span class="badge badge-danger">${svgIcon('ban', 'icon-sm')} REVOKED</span>`;
+  return `<span class="badge badge-warning">${svgIcon('clock', 'icon-sm')} PENDING</span>`;
 }
 
 async function loadShareDirectory() {
@@ -1052,7 +1059,7 @@ async function handleShareRequestSubmit(e) {
   const btn = document.getElementById('btnSubmitShareRequest');
   const origText = btn.innerHTML;
   btn.disabled = true;
-  btn.innerHTML = '⏳ Submitting Request...';
+  btn.innerHTML = `${svgIcon('clock', 'icon-sm')} Submitting Request...`;
 
   try {
     const res = await apiFetch('/api/shares/request', {
@@ -1064,17 +1071,17 @@ async function handleShareRequestSubmit(e) {
     if (res.ok) {
       form.reset();
       updateSelectedCaseOwnerMeta();
-      alertBox.textContent = '✅ Access request submitted! Once the owner approves and sends you the RSA-OAEP encrypted key via WhatsApp/Email, unlock it in Section C below.';
+      alertBox.textContent = 'Access request submitted. Once the owner approves and delivers the RSA-OAEP encrypted key via WhatsApp or Email, unlock it in Section C below.';
       alertBox.classList.add('alert-success');
       alertBox.classList.remove('hidden');
       await loadOutgoingShares();
     } else {
-      alertBox.textContent = `❌ ${data.error || 'Could not submit share request.'}`;
+      alertBox.textContent = data.error || 'Could not submit share request.';
       alertBox.classList.add('alert-error');
       alertBox.classList.remove('hidden');
     }
   } catch (err) {
-    alertBox.textContent = '❌ Network error submitting share request.';
+    alertBox.textContent = 'Network error submitting share request.';
     alertBox.classList.add('alert-error');
     alertBox.classList.remove('hidden');
   } finally {
@@ -1113,10 +1120,10 @@ function renderIncomingShares() {
     const status = (req.status || 'PENDING').toUpperCase();
     const createdStr = req.created_at ? new Date(req.created_at).toLocaleString() : '';
     const approveBtn = status === 'PENDING'
-      ? `<button type="button" class="btn btn-sm btn-success btn-approve-share" data-share-id="${escapeHtml(req.id)}">🔑 Approve &amp; Generate Share Key</button>`
+      ? `<button type="button" class="btn btn-sm btn-success btn-approve-share" data-share-id="${escapeHtml(req.id)}">${svgIcon('key', 'icon-sm')} Approve &amp; Generate Share Key</button>`
       : '';
     const revokeBtn = (status === 'PENDING' || status === 'APPROVED')
-      ? `<button type="button" class="btn btn-sm btn-outline-danger btn-revoke-share" data-share-id="${escapeHtml(req.id)}">⛔ Revoke Access</button>`
+      ? `<button type="button" class="btn btn-sm btn-outline-danger btn-revoke-share" data-share-id="${escapeHtml(req.id)}">${svgIcon('ban', 'icon-sm')} Revoke Access</button>`
       : '<span class="revoked-note">Snapshot purged &amp; access permanently revoked.</span>';
 
     return `
@@ -1161,7 +1168,7 @@ async function handleApproveShare(shareId, btn) {
 
   const origText = btn.innerHTML;
   btn.disabled = true;
-  btn.innerHTML = '🔐 Encrypting Snapshot &amp; Wrapping Key...';
+  btn.innerHTML = `${svgIcon('lock', 'icon-sm')} Encrypting Snapshot &amp; Wrapping Key...`;
 
   try {
     const res = await apiFetch(`/api/shares/${encodeURIComponent(shareId)}/approve`, { method: 'POST' });
@@ -1171,12 +1178,12 @@ async function handleApproveShare(shareId, btn) {
       openShareKeyModal(data);
       await loadIncomingShares();
     } else if (alertBox) {
-      alertBox.textContent = `❌ ${data.error || 'Failed to approve share request.'}`;
+      alertBox.textContent = data.error || 'Failed to approve share request.';
       alertBox.classList.remove('hidden');
     }
   } catch (err) {
     if (alertBox) {
-      alertBox.textContent = '❌ Network error while approving share request.';
+      alertBox.textContent = 'Network error while approving share request.';
       alertBox.classList.remove('hidden');
     }
   } finally {
@@ -1240,7 +1247,7 @@ async function handleRevokeShare(shareId, btn) {
 
   const origText = btn.innerHTML;
   btn.disabled = true;
-  btn.innerHTML = '⏳ Revoking...';
+  btn.innerHTML = `${svgIcon('clock', 'icon-sm')} Revoking...`;
 
   try {
     const res = await apiFetch(`/api/shares/${encodeURIComponent(shareId)}/revoke`, { method: 'POST' });
@@ -1249,12 +1256,12 @@ async function handleRevokeShare(shareId, btn) {
       delete AppState.unlockedSharedCases[shareId];
       await Promise.all([loadIncomingShares(), loadOutgoingShares()]);
     } else if (alertBox) {
-      alertBox.textContent = `❌ ${data.error || 'Failed to revoke share access.'}`;
+      alertBox.textContent = data.error || 'Failed to revoke share access.';
       alertBox.classList.remove('hidden');
     }
   } catch (err) {
     if (alertBox) {
-      alertBox.textContent = '❌ Network error while revoking share access.';
+      alertBox.textContent = 'Network error while revoking share access.';
       alertBox.classList.remove('hidden');
     }
   } finally {
@@ -1304,8 +1311,8 @@ function renderUnlockedSharedCaseHtml(shareId, unlockedData) {
   return `
     <div class="unlocked-shared-panel">
       <div class="unlocked-banner">
-        <strong>🔓 Unlocked via RSA-OAEP + AES-256-GCM</strong>
-        <span class="badge badge-success">✅ AAD &amp; Integrity Tag Verified</span>
+        <strong>${svgIcon('unlock', 'icon-sm')} Unlocked via RSA-OAEP + AES-256-GCM</strong>
+        <span class="badge badge-success">${svgIcon('shield-check', 'icon-sm')} AAD &amp; Integrity Tag Verified</span>
       </div>
 
       <div class="tiers-grid">
@@ -1315,10 +1322,10 @@ function renderUnlockedSharedCaseHtml(shareId, unlockedData) {
             <h4>Customer Identity</h4>
           </div>
           <dl class="data-pair-list">
-            <div class="data-pair"><dt>Full Name:</dt><dd>${escapeHtml(c.full_name)}</dd></div>
-            <div class="data-pair"><dt>16-Digit NIK:</dt><dd><code>${escapeHtml(c.nik)}</code></dd></div>
-            <div class="data-pair"><dt>Phone:</dt><dd>${escapeHtml(c.phone)}</dd></div>
-            <div class="data-pair"><dt>Mother's Maiden Name:</dt><dd><em>${escapeHtml(c.mothers_maiden_name)}</em></dd></div>
+            <div class="data-pair"><dt>Full Name</dt><dd>${escapeHtml(c.full_name)}</dd></div>
+            <div class="data-pair"><dt>16-Digit NIK</dt><dd><code>${escapeHtml(c.nik)}</code></dd></div>
+            <div class="data-pair"><dt>Phone</dt><dd>${escapeHtml(c.phone)}</dd></div>
+            <div class="data-pair"><dt>Mother's Maiden Name</dt><dd><em>${escapeHtml(c.mothers_maiden_name)}</em></dd></div>
           </dl>
         </div>
 
@@ -1328,11 +1335,11 @@ function renderUnlockedSharedCaseHtml(shareId, unlockedData) {
             <h4>ATM Dispute Details</h4>
           </div>
           <dl class="data-pair-list">
-            <div class="data-pair"><dt>Disputed Amount:</dt><dd class="text-amount">${escapeHtml(formatIDR(c.disputed_amount || c.dispute_amount))}</dd></div>
-            <div class="data-pair"><dt>Card PAN:</dt><dd><code>${escapeHtml(c.card_pan)}</code></dd></div>
-            <div class="data-pair"><dt>Account Number:</dt><dd><code>${escapeHtml(c.account_number)}</code></dd></div>
-            <div class="data-pair"><dt>ATM STAN:</dt><dd><code>${escapeHtml(c.atm_stan)}</code></dd></div>
-            <div class="data-pair narrative-pair"><dt>Incident Narrative:</dt><dd>${escapeHtml(c.incident_narrative)}</dd></div>
+            <div class="data-pair"><dt>Disputed Amount</dt><dd class="text-amount">${escapeHtml(formatIDR(c.disputed_amount || c.dispute_amount))}</dd></div>
+            <div class="data-pair"><dt>Card PAN</dt><dd><code>${escapeHtml(c.card_pan)}</code></dd></div>
+            <div class="data-pair"><dt>Account Number</dt><dd><code>${escapeHtml(c.account_number)}</code></dd></div>
+            <div class="data-pair"><dt>ATM STAN</dt><dd><code>${escapeHtml(c.atm_stan)}</code></dd></div>
+            <div class="data-pair narrative-pair"><dt>Incident Narrative</dt><dd>${escapeHtml(c.incident_narrative)}</dd></div>
           </dl>
         </div>
       </div>
@@ -1352,7 +1359,7 @@ function renderUnlockedSharedCaseHtml(shareId, unlockedData) {
               <span class="file-size">${((idScan.plaintext_size || 0) / 1024).toFixed(1)} KB</span>
             </div>
             <div class="attachment-actions">
-              <a href="${escapeHtml(idUrl)}" class="btn btn-sm btn-primary" download>⬇️ Download Verified ID Scan</a>
+              <a href="${escapeHtml(idUrl)}" class="btn btn-sm btn-primary" download>${svgIcon('download', 'icon-sm')} Download Verified ID Scan</a>
             </div>
           </div>
         ` : ''}
@@ -1364,7 +1371,7 @@ function renderUnlockedSharedCaseHtml(shareId, unlockedData) {
               <h5>2. Bank e-Statement / Affidavit</h5>
             </div>
             <div class="attachment-preview office-doc-preview">
-              <div class="doc-icon-preview">📑</div>
+              <div class="doc-icon-preview" aria-hidden="true">${svgIcon('file-text', 'icon-xl')}</div>
               <div class="doc-preview-info">
                 <strong>${escapeHtml(officeDoc.filename)}</strong>
                 <p>${((officeDoc.plaintext_size || 0) / 1024).toFixed(1)} KB</p>
@@ -1376,7 +1383,7 @@ function renderUnlockedSharedCaseHtml(shareId, unlockedData) {
               <span class="file-size">${((officeDoc.plaintext_size || 0) / 1024).toFixed(1)} KB</span>
             </div>
             <div class="attachment-actions">
-              <a href="${escapeHtml(docUrl)}" class="btn btn-sm btn-primary" download>⬇️ Download Verified Document</a>
+              <a href="${escapeHtml(docUrl)}" class="btn btn-sm btn-primary" download>${svgIcon('download', 'icon-sm')} Download Verified Document</a>
             </div>
           </div>
         ` : ''}
@@ -1397,7 +1404,7 @@ function renderUnlockedSharedCaseHtml(shareId, unlockedData) {
               <span class="file-size">${((videoDoc.plaintext_size || 0) / (1024 * 1024)).toFixed(2)} MB</span>
             </div>
             <div class="attachment-actions">
-              <a href="${escapeHtml(vidUrl)}" class="btn btn-sm btn-primary" download>⬇️ Download Verified Video</a>
+              <a href="${escapeHtml(vidUrl)}" class="btn btn-sm btn-primary" download>${svgIcon('download', 'icon-sm')} Download Verified Video</a>
             </div>
           </div>
         ` : ''}
@@ -1426,9 +1433,9 @@ function renderOutgoingShares() {
 
     let bodyHtml = '';
     if (status === 'PENDING') {
-      bodyHtml = '<p class="share-status-note">⏳ Waiting for case owner to verify your RSA-2048 fingerprint and approve.</p>';
+      bodyHtml = `<p class="share-status-note">${svgIcon('clock', 'icon-sm')} Waiting for case owner to verify your RSA-2048 fingerprint and approve.</p>`;
     } else if (status === 'REVOKED') {
-      bodyHtml = '<p class="share-status-note revoked-note">⛔ Access was revoked by the case owner. All shared encrypted snapshots have been permanently deleted.</p>';
+      bodyHtml = `<p class="share-status-note revoked-note">${svgIcon('ban', 'icon-sm')} Access was revoked by the case owner. All shared encrypted snapshots have been permanently deleted.</p>`;
     } else if (status === 'APPROVED') {
       bodyHtml = `
         <div class="share-unlock-box">
@@ -1443,7 +1450,7 @@ function renderOutgoingShares() {
               placeholder="Paste Base64 encrypted share key blob here..."
             ></textarea>
             <button type="button" class="btn btn-primary btn-unlock-share" data-share-id="${escapeHtml(req.id)}">
-              🔓 Unlock Case
+              ${svgIcon('unlock', 'icon-sm')} Unlock Case
             </button>
           </div>
           <div class="alert-box alert-error share-unlock-alert hidden" role="alert"></div>
@@ -1493,7 +1500,7 @@ async function handleUnlockShare(shareId, cardEl, btn) {
   const keyBlob = input ? input.value.trim() : '';
   if (!keyBlob) {
     if (alertBox) {
-      alertBox.textContent = '❌ Please paste the RSA-OAEP encrypted share key blob received from the case owner.';
+      alertBox.textContent = 'Please paste the RSA-OAEP encrypted share key blob received from the case owner.';
       alertBox.classList.remove('hidden');
     }
     return;
@@ -1501,7 +1508,7 @@ async function handleUnlockShare(shareId, cardEl, btn) {
 
   const origText = btn.innerHTML;
   btn.disabled = true;
-  btn.innerHTML = '🔐 Decrypting via RSA-OAEP...';
+  btn.innerHTML = `${svgIcon('lock', 'icon-sm')} Decrypting via RSA-OAEP...`;
 
   try {
     const res = await apiFetch(`/api/shares/${encodeURIComponent(shareId)}/unlock`, {
@@ -1514,12 +1521,12 @@ async function handleUnlockShare(shareId, cardEl, btn) {
       AppState.unlockedSharedCases[shareId] = data;
       await loadOutgoingShares();
     } else if (alertBox) {
-      alertBox.textContent = `❌ ${data.error || 'Unable to unlock shared case. Verify the encrypted share key.'}`;
+      alertBox.textContent = data.error || 'Unable to unlock shared case. Verify the encrypted share key.';
       alertBox.classList.remove('hidden');
     }
   } catch (err) {
     if (alertBox) {
-      alertBox.textContent = '❌ Network error while unlocking shared case.';
+      alertBox.textContent = 'Network error while unlocking shared case.';
       alertBox.classList.remove('hidden');
     }
   } finally {
@@ -1583,11 +1590,11 @@ function setupPasswordToggles() {
 
       if (input.type === 'password') {
         input.type = 'text';
-        btn.textContent = '🔒';
+        btn.innerHTML = svgIcon('eye-off');
         btn.setAttribute('aria-label', 'Hide password');
       } else {
         input.type = 'password';
-        btn.textContent = '👁️';
+        btn.innerHTML = svgIcon('eye');
         btn.setAttribute('aria-label', 'Show password');
       }
     });
@@ -1686,9 +1693,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (!fp) return;
     const ok = await copyTextToClipboard(fp);
     if (ok && triggerEl) {
-      const orig = triggerEl.textContent;
-      triggerEl.textContent = '✅ Fingerprint Copied!';
-      setTimeout(() => { triggerEl.textContent = orig; }, 1800);
+      const origHtml = triggerEl.innerHTML;
+      triggerEl.innerHTML = `${svgIcon('check-circle', 'icon-sm')} Fingerprint Copied`;
+      setTimeout(() => { triggerEl.innerHTML = origHtml; }, 1800);
     }
   };
   const btnCopyMyFp = document.getElementById('btnCopyMyFingerprint');
@@ -1705,8 +1712,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       const ok = await copyTextToClipboard(blobEl.value);
       if (statusEl) {
         statusEl.textContent = ok
-          ? '✅ Encrypted share key copied to clipboard. Deliver it out-of-band now!'
-          : '⚠️ Could not access clipboard automatically—select and copy the text box above.';
+          ? 'Encrypted share key copied to clipboard. Deliver it out-of-band now.'
+          : 'Could not access clipboard automatically — select and copy the text box above.';
         statusEl.classList.remove('hidden');
       }
     });
