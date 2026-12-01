@@ -21,6 +21,7 @@ VAULT_DIR = STORAGE_DIR / "vault"
 VAULT_AES = VAULT_DIR / "aes"
 VAULT_DES = VAULT_DIR / "des"
 VAULT_RC4 = VAULT_DIR / "rc4"
+VAULT_SHARED = VAULT_DIR / "shared"
 
 
 def ensure_storage_dirs() -> None:
@@ -29,6 +30,7 @@ def ensure_storage_dirs() -> None:
     VAULT_AES.mkdir(parents=True, exist_ok=True)
     VAULT_DES.mkdir(parents=True, exist_ok=True)
     VAULT_RC4.mkdir(parents=True, exist_ok=True)
+    VAULT_SHARED.mkdir(parents=True, exist_ok=True)
 
 
 def get_db_connection() -> sqlite3.Connection:
@@ -42,6 +44,23 @@ def get_db_connection() -> sqlite3.Connection:
     conn.execute("PRAGMA foreign_keys = ON;")
     conn.execute("PRAGMA journal_mode = WAL;")
     return conn
+
+
+def _migrate_users_table(conn: sqlite3.Connection) -> None:
+    """
+    Safely migrate an existing users table to include Assignment 2 RSA key columns
+    without breaking existing SQLite databases.
+    """
+    cur = conn.execute("PRAGMA table_info(users);")
+    existing_cols = {row["name"] for row in cur.fetchall()}
+    required_cols = (
+        ("public_key_pem", "TEXT"),
+        ("public_key_fingerprint", "TEXT"),
+        ("wrapped_private_key", "TEXT"),
+    )
+    for col_name, col_type in required_cols:
+        if col_name not in existing_cols:
+            conn.execute(f"ALTER TABLE users ADD COLUMN {col_name} {col_type};")
 
 
 def init_db() -> None:
@@ -63,9 +82,15 @@ def init_db() -> None:
                 password_hash TEXT NOT NULL,
                 kdf_salt TEXT NOT NULL,
                 wrapped_dek_bundle TEXT NOT NULL,
+                public_key_pem TEXT,
+                public_key_fingerprint TEXT,
+                wrapped_private_key TEXT,
                 created_at TEXT NOT NULL
             );
             """)
+
+            # Safe migration for existing databases missing Assignment 2 RSA key columns
+            _migrate_users_table(conn)
 
             # 2. Dispute Cases Table
             conn.execute("""
@@ -138,6 +163,40 @@ def init_db() -> None:
                 results_json TEXT NOT NULL
             );
             """)
+
+            # 5. Share Requests Table (Assignment 2: Secure Key Sharing)
+            conn.execute("""
+            CREATE TABLE IF NOT EXISTS share_requests (
+                id TEXT PRIMARY KEY,
+                case_id TEXT NOT NULL,
+                owner_id TEXT NOT NULL,
+                requester_id TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                status TEXT NOT NULL, -- 'PENDING', 'APPROVED', 'REVOKED'
+                wrapped_share_key_owner TEXT,
+                shared_fields_enc_json TEXT,
+                shared_attachments_meta_json TEXT,
+                created_at TEXT NOT NULL,
+                approved_at TEXT,
+
+                FOREIGN KEY (case_id) REFERENCES dispute_cases(id) ON DELETE CASCADE,
+                FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE,
+                FOREIGN KEY (requester_id) REFERENCES users(id) ON DELETE CASCADE
+            );
+            """)
+
+            conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_share_requests_case_id ON share_requests(case_id);
+            """)
+            conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_share_requests_owner_id ON share_requests(owner_id);
+            """)
+            conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_share_requests_requester_id ON share_requests(requester_id);
+            """)
+            conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_share_requests_status ON share_requests(status);
+            """)
     finally:
         conn.close()
 
@@ -158,6 +217,20 @@ def get_vault_path(cipher: str, attachment_id: str) -> Path:
         raise ValueError(f"Unknown vault cipher: {cipher}")
 
 
+def get_shared_vault_path(share_id: str, attachment_id: str) -> Path:
+    """
+    Resolve and ensure the directory for a shared encrypted attachment snapshot:
+        storage/vault/shared/<share_id>/<attachment_id>.enc
+    """
+    safe_share_id = Path(share_id).name
+    safe_attachment_id = Path(attachment_id).name
+    if safe_share_id != share_id or safe_attachment_id != attachment_id or share_id in ("", ".", "..") or attachment_id in ("", ".", ".."):
+        raise ValueError("Invalid share_id or attachment_id for shared vault path")
+    share_dir = VAULT_SHARED / safe_share_id
+    share_dir.mkdir(parents=True, exist_ok=True)
+    return share_dir / f"{safe_attachment_id}.enc"
+
+
 # ---------------------------------------------------------
 # User Operations
 # ---------------------------------------------------------
@@ -168,9 +241,12 @@ def create_user(
     password_hash: str,
     kdf_salt: str,
     wrapped_dek_bundle: str,
-    user_id: Optional[str] = None
+    user_id: Optional[str] = None,
+    public_key_pem: Optional[str] = None,
+    public_key_fingerprint: Optional[str] = None,
+    wrapped_private_key: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Insert a new user record."""
+    """Insert a new user record (including optional Assignment 2 RSA key material)."""
     uid = user_id or str(uuid.uuid4())
     now_iso = datetime.now(timezone.utc).isoformat()
     conn = get_db_connection()
@@ -178,10 +254,18 @@ def create_user(
         with conn:
             conn.execute(
                 """
-                INSERT INTO users (id, username, email, auth_salt, password_hash, kdf_salt, wrapped_dek_bundle, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO users (
+                    id, username, email, auth_salt, password_hash, kdf_salt,
+                    wrapped_dek_bundle, public_key_pem, public_key_fingerprint,
+                    wrapped_private_key, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (uid, username, email, auth_salt, password_hash, kdf_salt, wrapped_dek_bundle, now_iso)
+                (
+                    uid, username, email, auth_salt, password_hash, kdf_salt,
+                    wrapped_dek_bundle, public_key_pem, public_key_fingerprint,
+                    wrapped_private_key, now_iso
+                )
             )
         return {
             "id": uid,
@@ -191,8 +275,54 @@ def create_user(
             "password_hash": password_hash,
             "kdf_salt": kdf_salt,
             "wrapped_dek_bundle": wrapped_dek_bundle,
+            "public_key_pem": public_key_pem,
+            "public_key_fingerprint": public_key_fingerprint,
+            "wrapped_private_key": wrapped_private_key,
             "created_at": now_iso
         }
+    finally:
+        conn.close()
+
+
+def update_user_rsa_keys(
+    user_id: str,
+    public_key_pem: str,
+    public_key_fingerprint: str,
+    wrapped_private_key: str,
+) -> None:
+    """Persist RSA public key, fingerprint, and KEK-wrapped private key for an existing user."""
+    conn = get_db_connection()
+    try:
+        with conn:
+            conn.execute(
+                """
+                UPDATE users
+                SET public_key_pem = ?,
+                    public_key_fingerprint = ?,
+                    wrapped_private_key = ?
+                WHERE id = ?
+                """,
+                (public_key_pem, public_key_fingerprint, wrapped_private_key, user_id)
+            )
+    finally:
+        conn.close()
+
+
+def get_all_users_public() -> List[Dict[str, Any]]:
+    """
+    Return the public user directory (non-sensitive identity & RSA public key info only).
+    Never exposes password hashes, salts, wrapped DEKs, or wrapped private keys.
+    """
+    conn = get_db_connection()
+    try:
+        cur = conn.execute(
+            """
+            SELECT id, username, email, public_key_pem, public_key_fingerprint, created_at
+            FROM users
+            ORDER BY username COLLATE NOCASE ASC
+            """
+        )
+        return [dict(row) for row in cur.fetchall()]
     finally:
         conn.close()
 
@@ -422,5 +552,205 @@ def get_all_benchmark_runs() -> List[Dict[str, Any]]:
             }
             for r in rows
         ]
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------
+# Share Request Operations (Assignment 2: Secure Key Sharing)
+# ---------------------------------------------------------
+_SHARE_REQUEST_SELECT = """
+SELECT
+    sr.*,
+    dc.case_reference AS case_reference,
+    dc.atm_terminal_id AS atm_terminal_id,
+    owner_u.username AS owner_username,
+    owner_u.public_key_fingerprint AS owner_fingerprint,
+    req_u.username AS requester_username,
+    req_u.public_key_pem AS requester_public_key_pem,
+    req_u.public_key_fingerprint AS requester_fingerprint
+FROM share_requests sr
+JOIN dispute_cases dc ON dc.id = sr.case_id
+JOIN users owner_u ON owner_u.id = sr.owner_id
+JOIN users req_u ON req_u.id = sr.requester_id
+"""
+
+
+def create_share_request(
+    case_id: str,
+    owner_id: str,
+    requester_id: str,
+    reason: str,
+    status: str = "PENDING",
+    share_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Create a new share request for a dispute case."""
+    sid = share_id or str(uuid.uuid4())
+    now_iso = datetime.now(timezone.utc).isoformat()
+    conn = get_db_connection()
+    try:
+        with conn:
+            conn.execute(
+                """
+                INSERT INTO share_requests (
+                    id, case_id, owner_id, requester_id, reason, status,
+                    wrapped_share_key_owner, shared_fields_enc_json,
+                    shared_attachments_meta_json, created_at, approved_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, NULL)
+                """,
+                (sid, case_id, owner_id, requester_id, reason, status, now_iso)
+            )
+        return {
+            "id": sid,
+            "case_id": case_id,
+            "owner_id": owner_id,
+            "requester_id": requester_id,
+            "reason": reason,
+            "status": status,
+            "wrapped_share_key_owner": None,
+            "shared_fields_enc_json": None,
+            "shared_attachments_meta_json": None,
+            "created_at": now_iso,
+            "approved_at": None,
+        }
+    finally:
+        conn.close()
+
+
+def get_share_request_by_id(share_id: str) -> Optional[Dict[str, Any]]:
+    """Fetch a single share request by ID, including joined case & user public metadata."""
+    conn = get_db_connection()
+    try:
+        cur = conn.execute(f"{_SHARE_REQUEST_SELECT} WHERE sr.id = ?", (share_id,))
+        row = cur.fetchone()
+        return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def get_share_requests_by_owner(owner_id: str) -> List[Dict[str, Any]]:
+    """Fetch all incoming share requests for cases owned by owner_id."""
+    conn = get_db_connection()
+    try:
+        cur = conn.execute(
+            f"{_SHARE_REQUEST_SELECT} WHERE sr.owner_id = ? ORDER BY sr.created_at DESC",
+            (owner_id,)
+        )
+        return [dict(row) for row in cur.fetchall()]
+    finally:
+        conn.close()
+
+
+def get_share_requests_by_requester(requester_id: str) -> List[Dict[str, Any]]:
+    """Fetch all outgoing share requests created by requester_id."""
+    conn = get_db_connection()
+    try:
+        cur = conn.execute(
+            f"{_SHARE_REQUEST_SELECT} WHERE sr.requester_id = ? ORDER BY sr.created_at DESC",
+            (requester_id,)
+        )
+        return [dict(row) for row in cur.fetchall()]
+    finally:
+        conn.close()
+
+
+def get_share_requests_by_case(case_id: str, owner_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Fetch all share requests targeting a specific dispute case."""
+    conn = get_db_connection()
+    try:
+        if owner_id:
+            cur = conn.execute(
+                f"{_SHARE_REQUEST_SELECT} WHERE sr.case_id = ? AND sr.owner_id = ? ORDER BY sr.created_at DESC",
+                (case_id, owner_id)
+            )
+        else:
+            cur = conn.execute(
+                f"{_SHARE_REQUEST_SELECT} WHERE sr.case_id = ? ORDER BY sr.created_at DESC",
+                (case_id,)
+            )
+        return [dict(row) for row in cur.fetchall()]
+    finally:
+        conn.close()
+
+
+def approve_share_request(
+    share_id: str,
+    owner_id: str,
+    wrapped_share_key_owner: str,
+    shared_fields_enc_json: str,
+    shared_attachments_meta_json: str,
+) -> Optional[Dict[str, Any]]:
+    """
+    Mark a share request as APPROVED and persist the owner-wrapped share key,
+    encrypted shared fields snapshot, and encrypted attachments metadata snapshot.
+    Returns the updated share request record, or None if not found / not owned by owner_id.
+    """
+    now_iso = datetime.now(timezone.utc).isoformat()
+    conn = get_db_connection()
+    try:
+        with conn:
+            cur = conn.execute(
+                """
+                UPDATE share_requests
+                SET status = 'APPROVED',
+                    wrapped_share_key_owner = ?,
+                    shared_fields_enc_json = ?,
+                    shared_attachments_meta_json = ?,
+                    approved_at = ?
+                WHERE id = ? AND owner_id = ?
+                """,
+                (
+                    wrapped_share_key_owner,
+                    shared_fields_enc_json,
+                    shared_attachments_meta_json,
+                    now_iso,
+                    share_id,
+                    owner_id,
+                )
+            )
+            if cur.rowcount == 0:
+                return None
+        return get_share_request_by_id(share_id)
+    finally:
+        conn.close()
+
+
+def revoke_share_request(
+    share_id: str,
+    owner_id: str,
+    clear_encrypted_data: bool = False,
+) -> Optional[Dict[str, Any]]:
+    """
+    Mark a share request as REVOKED (optionally zeroizing stored encrypted snapshots).
+    Returns the updated share request record, or None if not found / not owned by owner_id.
+    """
+    conn = get_db_connection()
+    try:
+        with conn:
+            if clear_encrypted_data:
+                cur = conn.execute(
+                    """
+                    UPDATE share_requests
+                    SET status = 'REVOKED',
+                        wrapped_share_key_owner = NULL,
+                        shared_fields_enc_json = NULL,
+                        shared_attachments_meta_json = NULL
+                    WHERE id = ? AND owner_id = ?
+                    """,
+                    (share_id, owner_id)
+                )
+            else:
+                cur = conn.execute(
+                    """
+                    UPDATE share_requests
+                    SET status = 'REVOKED'
+                    WHERE id = ? AND owner_id = ?
+                    """,
+                    (share_id, owner_id)
+                )
+            if cur.rowcount == 0:
+                return None
+        return get_share_request_by_id(share_id)
     finally:
         conn.close()

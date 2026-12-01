@@ -43,19 +43,23 @@ from app.database import (
     VAULT_AES,
     VAULT_DES,
     VAULT_RC4,
+    VAULT_SHARED,
     create_attachment,
     create_dispute_case,
     create_user,
+    get_all_users_public,
     get_attachment_by_id,
     get_attachments_by_case,
     get_case_by_id,
     get_cases_by_user,
     get_latest_benchmark_run,
+    get_shared_vault_path,
     get_user_by_email,
     get_user_by_username,
     get_vault_path,
     init_db,
     save_benchmark_run,
+    update_user_rsa_keys,
 )
 from app.crypto_engine import (
     decrypt_bytes_single,
@@ -63,10 +67,14 @@ from app.crypto_engine import (
     encrypt_bytes_tri,
     encrypt_field_tri,
     generate_dek_bundle,
+    generate_rsa_keypair,
+    get_public_key_fingerprint,
     hash_password,
     unwrap_dek_bundle,
+    unwrap_private_key,
     verify_password,
     wrap_dek_bundle,
+    wrap_private_key,
 )
 from app.benchmark import run_full_benchmark_suite
 
@@ -74,8 +82,29 @@ from app.benchmark import run_full_benchmark_suite
 # =====================================================================
 # In-Memory Active Key Session Store (Zero Plaintext Keys at Rest)
 # =====================================================================
-# Map: session_token -> {"user_id": str, "username": str, "email": str, "dek_bundle": dict}
+# Map: session_token -> {
+#   "user_id": str, "username": str, "email": str, "full_name": str,
+#   "dek_bundle": dict, "private_key_pem": str,
+#   "public_key_pem": str, "public_key_fingerprint": str
+# }
 ACTIVE_KEY_SESSIONS: Dict[str, Dict[str, Any]] = {}
+
+
+def _ensure_user_rsa_keys(user: Dict[str, Any], password: str) -> Tuple[str, str, str]:
+    """
+    Return (public_key_pem, public_key_fingerprint, private_key_pem) for a user.
+    If an existing legacy user in SQLite lacks an RSA keypair, lazily generates
+    an RSA-2048 keypair, wraps the private key with the user's KEK, and saves it.
+    """
+    if user.get("wrapped_private_key") and user.get("public_key_pem") and user.get("public_key_fingerprint"):
+        priv_pem = unwrap_private_key(user["wrapped_private_key"], password, user["kdf_salt"])
+        return user["public_key_pem"], user["public_key_fingerprint"], priv_pem
+
+    pub_pem, priv_pem = generate_rsa_keypair(bits=2048)
+    fingerprint = get_public_key_fingerprint(pub_pem)
+    wrapped_priv = wrap_private_key(priv_pem, password, user["kdf_salt"])
+    update_user_rsa_keys(user["id"], pub_pem, fingerprint, wrapped_priv)
+    return pub_pem, fingerprint, priv_pem
 
 
 def get_current_session() -> Optional[Dict[str, Any]]:
@@ -430,10 +459,14 @@ def create_app() -> Flask:
         if get_user_by_email(email):
             return jsonify({"error": "Email address already registered"}), 400
 
-        # Cryptographic key generation & wrapping
+        # Cryptographic key generation & wrapping (DEK bundle + RSA-2048 keypair)
         dek_bundle = generate_dek_bundle()
         wrapped = wrap_dek_bundle(dek_bundle, password)
         pwd_hash_info = hash_password(password)
+
+        public_key_pem, private_key_pem = generate_rsa_keypair(bits=2048)
+        public_key_fingerprint = get_public_key_fingerprint(public_key_pem)
+        wrapped_private_key = wrap_private_key(private_key_pem, password, wrapped["kdf_salt_hex"])
 
         user_id = str(uuid.uuid4())
         created_user = create_user(
@@ -443,7 +476,10 @@ def create_app() -> Flask:
             password_hash=pwd_hash_info["hash_hex"],
             kdf_salt=wrapped["kdf_salt_hex"],
             wrapped_dek_bundle=wrapped["wrapped_bundle_json"],
-            user_id=user_id
+            user_id=user_id,
+            public_key_pem=public_key_pem,
+            public_key_fingerprint=public_key_fingerprint,
+            wrapped_private_key=wrapped_private_key,
         )
 
         # Establish RAM-only key session
@@ -453,7 +489,10 @@ def create_app() -> Flask:
             "username": created_user["username"],
             "email": created_user["email"],
             "full_name": full_name,
-            "dek_bundle": dek_bundle
+            "dek_bundle": dek_bundle,
+            "public_key_pem": public_key_pem,
+            "public_key_fingerprint": public_key_fingerprint,
+            "private_key_pem": private_key_pem,
         }
         session["token"] = session_token
 
@@ -463,7 +502,8 @@ def create_app() -> Flask:
                 "id": created_user["id"],
                 "username": created_user["username"],
                 "email": created_user["email"],
-                "full_name": full_name
+                "full_name": full_name,
+                "public_key_fingerprint": public_key_fingerprint,
             },
             "token": session_token
         }), 201
@@ -473,7 +513,7 @@ def create_app() -> Flask:
     def api_login():
         """
         Authenticates bank customer, verifies password hash,
-        unwraps DEK bundle in ephemeral RAM, and sets session.
+        unwraps DEK bundle & RSA private key in ephemeral RAM, and sets session.
         """
         data = request.get_json(silent=True) or request.form.to_dict()
         login_id = (data.get("username") or data.get("email") or "").strip()
@@ -489,9 +529,10 @@ def create_app() -> Flask:
         if not verify_password(password, user["auth_salt"], user["password_hash"]):
             return jsonify({"error": "Invalid username or password"}), 401
 
-        # Unwrap customer DEKs into memory
+        # Unwrap customer DEKs and RSA private key into memory (lazily generating RSA keys if absent)
         try:
             dek_bundle = unwrap_dek_bundle(user["wrapped_dek_bundle"], password, user["kdf_salt"])
+            public_key_pem, public_key_fingerprint, private_key_pem = _ensure_user_rsa_keys(user, password)
         except ValueError:
             return jsonify({"error": "Key unwrapping failed. Corrupted key bundle."}), 500
 
@@ -501,7 +542,10 @@ def create_app() -> Flask:
             "username": user["username"],
             "email": user["email"],
             "full_name": user["username"],
-            "dek_bundle": dek_bundle
+            "dek_bundle": dek_bundle,
+            "public_key_pem": public_key_pem,
+            "public_key_fingerprint": public_key_fingerprint,
+            "private_key_pem": private_key_pem,
         }
         session["token"] = session_token
 
@@ -510,7 +554,8 @@ def create_app() -> Flask:
             "user": {
                 "id": user["id"],
                 "username": user["username"],
-                "email": user["email"]
+                "email": user["email"],
+                "public_key_fingerprint": public_key_fingerprint,
             },
             "token": session_token
         }), 200
@@ -538,7 +583,8 @@ def create_app() -> Flask:
                 "id": sess["user_id"],
                 "username": sess["username"],
                 "email": sess["email"],
-                "full_name": sess.get("full_name", sess["username"])
+                "full_name": sess.get("full_name", sess["username"]),
+                "public_key_fingerprint": sess.get("public_key_fingerprint"),
             }
         }), 200
 
@@ -567,7 +613,7 @@ def create_app() -> Flask:
         card_pan = (form.get("card_pan") or "4532019283746510").strip()
         account_number = (form.get("account_number") or "1029384756").strip()
         atm_stan = (form.get("atm_stan") or "STAN8841").strip()
-        dispute_amount = (form.get("dispute_amount") or "Rp 2.500.000").strip()
+        dispute_amount = (form.get("dispute_amount") or form.get("disputed_amount") or "Rp 2.500.000").strip()
         incident_narrative = (
             form.get("incident_narrative")
             or f"ATM terminal {atm_terminal_id} debited account {dispute_amount} under trace {atm_stan} without dispensing cash."
@@ -744,16 +790,23 @@ def create_app() -> Flask:
                 dek_bundle = generate_dek_bundle()
                 wrapped = wrap_dek_bundle(dek_bundle, demo_pwd)
                 pwd_h = hash_password(demo_pwd)
+                public_key_pem, private_key_pem = generate_rsa_keypair(bits=2048)
+                public_key_fingerprint = get_public_key_fingerprint(public_key_pem)
+                wrapped_priv = wrap_private_key(private_key_pem, demo_pwd, wrapped["kdf_salt_hex"])
                 demo_user = create_user(
                     username="budi_santoso",
                     email="budi.santoso@banknusantara.co.id",
                     auth_salt=pwd_h["salt_hex"],
                     password_hash=pwd_h["hash_hex"],
                     kdf_salt=wrapped["kdf_salt_hex"],
-                    wrapped_dek_bundle=wrapped["wrapped_bundle_json"]
+                    wrapped_dek_bundle=wrapped["wrapped_bundle_json"],
+                    public_key_pem=public_key_pem,
+                    public_key_fingerprint=public_key_fingerprint,
+                    wrapped_private_key=wrapped_priv,
                 )
             else:
                 dek_bundle = unwrap_dek_bundle(demo_user["wrapped_dek_bundle"], demo_pwd, demo_user["kdf_salt"])
+                public_key_pem, public_key_fingerprint, private_key_pem = _ensure_user_rsa_keys(demo_user, demo_pwd)
 
             session_token = str(uuid.uuid4())
             sess = {
@@ -761,7 +814,10 @@ def create_app() -> Flask:
                 "username": demo_user["username"],
                 "email": demo_user["email"],
                 "full_name": "Budi Santoso",
-                "dek_bundle": dek_bundle
+                "dek_bundle": dek_bundle,
+                "public_key_pem": public_key_pem,
+                "public_key_fingerprint": public_key_fingerprint,
+                "private_key_pem": private_key_pem,
             }
             ACTIVE_KEY_SESSIONS[session_token] = sess
             session["token"] = session_token
