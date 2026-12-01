@@ -17,6 +17,7 @@ import hashlib
 import hmac
 import json
 import os
+import shutil
 import sys
 import time
 import uuid
@@ -44,8 +45,10 @@ from app.database import (
     VAULT_DES,
     VAULT_RC4,
     VAULT_SHARED,
+    approve_share_request,
     create_attachment,
     create_dispute_case,
+    create_share_request,
     create_user,
     get_all_users_public,
     get_attachment_by_id,
@@ -53,23 +56,34 @@ from app.database import (
     get_case_by_id,
     get_cases_by_user,
     get_latest_benchmark_run,
+    get_share_request_by_id,
+    get_share_requests_by_case,
+    get_share_requests_by_owner,
+    get_share_requests_by_requester,
     get_shared_vault_path,
     get_user_by_email,
     get_user_by_username,
     get_vault_path,
     init_db,
+    revoke_share_request,
     save_benchmark_run,
     update_user_rsa_keys,
 )
 from app.crypto_engine import (
     decrypt_bytes_single,
     decrypt_field_tri,
+    decrypt_shared_bytes,
+    encrypt_aes_gcm,
     encrypt_bytes_tri,
     encrypt_field_tri,
+    encrypt_shared_bytes,
     generate_dek_bundle,
     generate_rsa_keypair,
+    generate_share_key,
     get_public_key_fingerprint,
     hash_password,
+    rsa_decrypt_share_key,
+    rsa_encrypt_share_key,
     unwrap_dek_bundle,
     unwrap_private_key,
     verify_password,
@@ -105,6 +119,11 @@ def _ensure_user_rsa_keys(user: Dict[str, Any], password: str) -> Tuple[str, str
     wrapped_priv = wrap_private_key(priv_pem, password, user["kdf_salt"])
     update_user_rsa_keys(user["id"], pub_pem, fingerprint, wrapped_priv)
     return pub_pem, fingerprint, priv_pem
+
+
+def _build_share_aad(share_id: str, owner_id: str, requester_id: str, case_id: str) -> bytes:
+    """Build canonical Associated Authenticated Data (AAD) binding a shared snapshot."""
+    return f"share:{share_id}:{owner_id}:{requester_id}:{case_id}".encode("utf-8")
 
 
 def get_current_session() -> Optional[Dict[str, Any]]:
@@ -1504,6 +1523,535 @@ def create_app() -> Flask:
             saved = save_benchmark_run(results)
             run = saved
         return jsonify(run["results"]), 200
+
+    # -----------------------------------------------------------------
+    # Assignment 2: Secure Case Sharing API Routes (RSA-OAEP + AES-GCM)
+    # -----------------------------------------------------------------
+    @app.route("/api/shares/directory", methods=["GET"])
+    @login_required
+    def api_shares_directory():
+        """
+        Returns other registered users and their shareable case references
+        (strictly Tier 0 non-private metadata only).
+        """
+        sess = get_current_session()
+        current_user_id = sess["user_id"]
+
+        directory = []
+        for user in get_all_users_public():
+            if user["id"] == current_user_id:
+                continue
+
+            raw_cases = get_cases_by_user(user["id"])
+            tier0_cases = [
+                {
+                    "case_id": c["id"],
+                    "case_reference": c["case_reference"],
+                    "atm_terminal_id": c["atm_terminal_id"],
+                    "created_at": c["created_at"],
+                }
+                for c in raw_cases
+            ]
+            directory.append({
+                "id": user["id"],
+                "username": user["username"],
+                "email": user["email"],
+                "public_key_fingerprint": user["public_key_fingerprint"],
+                "cases": tier0_cases,
+            })
+
+        return jsonify({"users": directory}), 200
+
+    @app.route("/api/shares/request", methods=["POST"])
+    @login_required
+    def api_create_share_request():
+        """Creates a PENDING access request for another customer's dispute case."""
+        sess = get_current_session()
+        requester_id = sess["user_id"]
+
+        data = request.get_json(silent=True) or {}
+        case_id = (data.get("case_id") or "").strip()
+        reason = (data.get("reason") or "").strip()
+
+        if not case_id:
+            return jsonify({"error": "case_id is required"}), 400
+        if not reason:
+            return jsonify({"error": "reason is required"}), 400
+
+        target_case = get_case_by_id(case_id)
+        if not target_case:
+            return jsonify({"error": "Dispute case not found"}), 404
+
+        owner_id = target_case["user_id"]
+        if owner_id == requester_id:
+            return jsonify({"error": "Cannot request share access to your own dispute case"}), 400
+
+        # Prevent duplicate active (PENDING or APPROVED) requests from the same requester
+        existing = get_share_requests_by_case(case_id, owner_id=owner_id)
+        for req in existing:
+            if req["requester_id"] == requester_id and req["status"] in ("PENDING", "APPROVED"):
+                return jsonify({
+                    "error": f"You already have a {req['status']} share request for this case",
+                    "share_id": req["id"],
+                    "status": req["status"],
+                }), 409
+
+        created = create_share_request(
+            case_id=case_id,
+            owner_id=owner_id,
+            requester_id=requester_id,
+            reason=reason,
+            status="PENDING",
+        )
+        full_req = get_share_request_by_id(created["id"])
+
+        return jsonify({
+            "message": "Share request submitted and awaiting owner approval",
+            "share_id": full_req["id"],
+            "request": {
+                "id": full_req["id"],
+                "case_id": full_req["case_id"],
+                "case_reference": full_req["case_reference"],
+                "atm_terminal_id": full_req["atm_terminal_id"],
+                "owner_id": full_req["owner_id"],
+                "owner_username": full_req["owner_username"],
+                "owner_fingerprint": full_req["owner_fingerprint"],
+                "requester_id": full_req["requester_id"],
+                "requester_username": full_req["requester_username"],
+                "requester_fingerprint": full_req["requester_fingerprint"],
+                "reason": full_req["reason"],
+                "status": full_req["status"],
+                "created_at": full_req["created_at"],
+                "approved_at": full_req["approved_at"],
+            }
+        }), 201
+
+    @app.route("/api/shares/incoming", methods=["GET"])
+    @login_required
+    def api_shares_incoming():
+        """Lists incoming share requests where current user is the case owner."""
+        sess = get_current_session()
+        owner_id = sess["user_id"]
+
+        rows = get_share_requests_by_owner(owner_id)
+        requests_list = [
+            {
+                "id": r["id"],
+                "case_id": r["case_id"],
+                "case_reference": r["case_reference"],
+                "atm_terminal_id": r["atm_terminal_id"],
+                "owner_id": r["owner_id"],
+                "owner_username": r["owner_username"],
+                "requester_id": r["requester_id"],
+                "requester_username": r["requester_username"],
+                "requester_fingerprint": r["requester_fingerprint"],
+                "reason": r["reason"],
+                "status": r["status"],
+                "created_at": r["created_at"],
+                "approved_at": r["approved_at"],
+            }
+            for r in rows
+        ]
+        return jsonify({"requests": requests_list}), 200
+
+    @app.route("/api/shares/outgoing", methods=["GET"])
+    @login_required
+    def api_shares_outgoing():
+        """Lists outgoing share requests submitted by the current user."""
+        sess = get_current_session()
+        requester_id = sess["user_id"]
+        unlocked_map = sess.get("unlocked_shares") or {}
+
+        rows = get_share_requests_by_requester(requester_id)
+        requests_list = [
+            {
+                "id": r["id"],
+                "case_id": r["case_id"],
+                "case_reference": r["case_reference"],
+                "atm_terminal_id": r["atm_terminal_id"],
+                "owner_id": r["owner_id"],
+                "owner_username": r["owner_username"],
+                "owner_fingerprint": r["owner_fingerprint"],
+                "requester_id": r["requester_id"],
+                "requester_username": r["requester_username"],
+                "reason": r["reason"],
+                "status": r["status"],
+                "created_at": r["created_at"],
+                "approved_at": r["approved_at"],
+                "is_unlocked": r["id"] in unlocked_map and r["status"] == "APPROVED",
+            }
+            for r in rows
+        ]
+        return jsonify({"requests": requests_list}), 200
+
+    @app.route("/api/shares/<share_id>/approve", methods=["POST"])
+    @login_required
+    def api_approve_share_request(share_id: str):
+        """
+        Owner-only approval of a PENDING share request:
+        1. Generates a fresh 256-bit share_key.
+        2. Decrypts owner's case fields & attachments via AES DEK in RAM.
+        3. Re-encrypts them with AES-256-GCM under share_key + share AAD into a shared snapshot.
+        4. Wraps share_key under owner's AES DEK (never stored plaintext).
+        5. Encrypts share_key with requester's RSA public key (RSA-OAEP SHA-256)
+           and returns the Base64 blob ONCE for out-of-band delivery.
+        """
+        sess = get_current_session()
+        owner_id = sess["user_id"]
+        dek_bundle = sess["dek_bundle"]
+
+        sr = get_share_request_by_id(share_id)
+        if not sr:
+            return jsonify({"error": "Share request not found"}), 404
+        if sr["owner_id"] != owner_id:
+            return jsonify({"error": "Access denied: only the case owner can approve this request"}), 403
+        if sr["status"] != "PENDING":
+            return jsonify({"error": f"Cannot approve share request with status '{sr['status']}'"}), 400
+        if not sr.get("requester_public_key_pem"):
+            return jsonify({
+                "error": "Recipient has not initialized an RSA public key yet. Ask them to sign in once."
+            }), 400
+
+        case_id = sr["case_id"]
+        requester_id = sr["requester_id"]
+        row = get_case_by_id(case_id, user_id=owner_id)
+        if not row:
+            return jsonify({"error": "Target dispute case not found"}), 404
+
+        owner_aad = f"{owner_id}:{case_id}".encode("utf-8")
+        share_aad = _build_share_aad(share_id, owner_id, requester_id, case_id)
+
+        # 1. Decrypt owner's Tier 1 & Tier 2 fields with AES DEK
+        try:
+            full_name, _ = decrypt_field_tri(json.loads(row["enc_full_name"]), dek_bundle, "aes", aad=owner_aad)
+            nik, _ = decrypt_field_tri(json.loads(row["enc_nik"]), dek_bundle, "aes", aad=owner_aad)
+            phone, _ = decrypt_field_tri(json.loads(row["enc_phone"]), dek_bundle, "aes", aad=owner_aad)
+            mothers_maiden_name, _ = decrypt_field_tri(
+                json.loads(row["enc_mothers_maiden_name"]), dek_bundle, "aes", aad=owner_aad
+            )
+            card_pan, _ = decrypt_field_tri(json.loads(row["enc_card_pan"]), dek_bundle, "aes", aad=owner_aad)
+            account_number, _ = decrypt_field_tri(
+                json.loads(row["enc_account_number"]), dek_bundle, "aes", aad=owner_aad
+            )
+            atm_stan, _ = decrypt_field_tri(json.loads(row["enc_atm_stan"]), dek_bundle, "aes", aad=owner_aad)
+            dispute_amount, _ = decrypt_field_tri(
+                json.loads(row["enc_dispute_amount"]), dek_bundle, "aes", aad=owner_aad
+            )
+            incident_narrative, _ = decrypt_field_tri(
+                json.loads(row["enc_incident_narrative"]), dek_bundle, "aes", aad=owner_aad
+            )
+        except Exception as e:
+            return jsonify({"error": f"Failed to decrypt owner case fields: {str(e)}"}), 500
+
+        # 2. Generate ephemeral 256-bit share key & encrypt case fields snapshot
+        share_key = generate_share_key()
+        shared_fields_plaintext = {
+            "id": case_id,
+            "case_id": case_id,
+            "case_reference": row["case_reference"],
+            "atm_terminal_id": row["atm_terminal_id"],
+            "created_at": row["created_at"],
+            "full_name": full_name,
+            "nik": nik,
+            "phone": phone,
+            "mothers_maiden_name": mothers_maiden_name,
+            "card_pan": card_pan,
+            "account_number": account_number,
+            "atm_stan": atm_stan,
+            "dispute_amount": dispute_amount,
+            "disputed_amount": dispute_amount,
+            "incident_narrative": incident_narrative,
+        }
+        shared_fields_enc = encrypt_shared_bytes(
+            json.dumps(shared_fields_plaintext).encode("utf-8"),
+            share_key,
+            aad=share_aad,
+        )
+
+        # 3. Decrypt owner's 3 attachments & re-encrypt into shared vault directory
+        atts = get_attachments_by_case(case_id, user_id=owner_id)
+        shared_attachments_meta = []
+        for att in atts:
+            att_id = att["id"]
+            owner_vault_file = get_vault_path("aes", att_id)
+            if not owner_vault_file.exists():
+                return jsonify({"error": f"Owner encrypted attachment blob missing for {att_id}"}), 500
+
+            with open(owner_vault_file, "rb") as f:
+                owner_ct = f.read()
+
+            aes_meta = json.loads(att["aes_meta_json"])
+            try:
+                pt_bytes, _ = decrypt_bytes_single(owner_ct, aes_meta, dek_bundle, "aes", aad=owner_aad)
+                if hashlib.sha256(pt_bytes).hexdigest() != att["plaintext_sha256"]:
+                    return jsonify({"error": f"Owner attachment integrity check failed for {att_id}"}), 500
+                orig_filename, _ = decrypt_field_tri(
+                    json.loads(att["enc_original_filename"]), dek_bundle, "aes", aad=owner_aad
+                )
+                orig_mime, _ = decrypt_field_tri(
+                    json.loads(att["enc_mime_type"]), dek_bundle, "aes", aad=owner_aad
+                )
+            except Exception as e:
+                return jsonify({"error": f"Failed to decrypt owner attachment {att_id}: {str(e)}"}), 500
+
+            # Re-encrypt binary file under share_key + share_aad
+            shared_file_enc = encrypt_shared_bytes(pt_bytes, share_key, aad=share_aad)
+            shared_ct_bytes = base64.b64decode(shared_file_enc["ciphertext_b64"])
+            shared_vault_file = get_shared_vault_path(share_id, att_id)
+            with open(shared_vault_file, "wb") as f:
+                f.write(shared_ct_bytes)
+
+            enc_filename = encrypt_shared_bytes(orig_filename.encode("utf-8"), share_key, aad=share_aad)
+            enc_mime_type = encrypt_shared_bytes(orig_mime.encode("utf-8"), share_key, aad=share_aad)
+
+            shared_attachments_meta.append({
+                "id": att_id,
+                "category": att["category"],
+                "plaintext_size": att["plaintext_size"],
+                "plaintext_sha256": att["plaintext_sha256"],
+                "cipher": "AES-256-GCM",
+                "nonce_b64": shared_file_enc["nonce_b64"],
+                "tag_b64": shared_file_enc["tag_b64"],
+                "ciphertext_size": shared_file_enc["ciphertext_size"],
+                "file_path": f"storage/vault/shared/{share_id}/{att_id}.enc",
+                "enc_filename": enc_filename,
+                "enc_mime_type": enc_mime_type,
+            })
+
+        # 4. Wrap share_key under owner's AES DEK (zero plaintext share_key at rest)
+        wrapped_owner_key_obj = encrypt_aes_gcm(share_key, dek_bundle["aes_key"], aad=share_aad)
+
+        # 5. Encrypt share_key for recipient via RSA-OAEP (SHA-256) — returned ONCE, never stored
+        encrypted_share_key_blob = rsa_encrypt_share_key(share_key, sr["requester_public_key_pem"])
+
+        updated = approve_share_request(
+            share_id=share_id,
+            owner_id=owner_id,
+            wrapped_share_key_owner=json.dumps(wrapped_owner_key_obj),
+            shared_fields_enc_json=json.dumps(shared_fields_enc),
+            shared_attachments_meta_json=json.dumps(shared_attachments_meta),
+        )
+
+        return jsonify({
+            "message": (
+                "Share request approved. Copy and deliver the RSA-encrypted share key "
+                "out-of-band (e.g. WhatsApp/Email); it is not stored and will not be shown again."
+            ),
+            "share_id": share_id,
+            "status": updated["status"],
+            "case_id": case_id,
+            "case_reference": sr["case_reference"],
+            "requester_username": sr["requester_username"],
+            "requester_fingerprint": sr["requester_fingerprint"],
+            "encrypted_share_key_blob": encrypted_share_key_blob,
+            "approved_at": updated["approved_at"],
+        }), 200
+
+    @app.route("/api/shares/<share_id>/revoke", methods=["POST"])
+    @login_required
+    def api_revoke_share_request(share_id: str):
+        """
+        Owner-only revocation: marks status REVOKED, clears encrypted DB columns,
+        deletes shared vault files on disk, and evicts share_id from all RAM sessions.
+        """
+        sess = get_current_session()
+        owner_id = sess["user_id"]
+
+        sr = get_share_request_by_id(share_id)
+        if not sr:
+            return jsonify({"error": "Share request not found"}), 404
+        if sr["owner_id"] != owner_id:
+            return jsonify({"error": "Access denied: only the case owner can revoke this share"}), 403
+
+        revoke_share_request(share_id=share_id, owner_id=owner_id, clear_encrypted_data=True)
+
+        # Delete shared encrypted snapshots on disk
+        if Path(share_id).name == share_id and share_id not in ("", ".", ".."):
+            share_dir = VAULT_SHARED / share_id
+            if share_dir.exists() and share_dir.is_dir():
+                shutil.rmtree(share_dir, ignore_errors=True)
+
+        # Purge unlocked share key from all active RAM sessions immediately
+        for active_sess in ACTIVE_KEY_SESSIONS.values():
+            unlocked = active_sess.get("unlocked_shares")
+            if isinstance(unlocked, dict):
+                unlocked.pop(share_id, None)
+
+        return jsonify({
+            "message": "Share access revoked and all shared encrypted snapshots have been purged.",
+            "share_id": share_id,
+            "status": "REVOKED",
+        }), 200
+
+    @app.route("/api/shares/<share_id>/unlock", methods=["POST"])
+    @login_required
+    def api_unlock_share_request(share_id: str):
+        """
+        Requester-only unlock of an APPROVED share using the out-of-band RSA-OAEP
+        encrypted share key blob. Caches share_key in RAM session for attachment downloads.
+        """
+        sess = get_current_session()
+        requester_id = sess["user_id"]
+
+        sr = get_share_request_by_id(share_id)
+        if not sr:
+            return jsonify({"error": "Share request not found"}), 404
+        if sr["requester_id"] != requester_id:
+            return jsonify({"error": "Access denied: only the designated requester can unlock this share"}), 403
+        if sr["status"] != "APPROVED":
+            return jsonify({
+                "error": f"Share request cannot be unlocked because its status is '{sr['status']}'"
+            }), 403
+        if not sr.get("shared_fields_enc_json"):
+            return jsonify({"error": "Shared encrypted snapshot is missing or has been purged"}), 404
+
+        data = request.get_json(silent=True) or {}
+        encrypted_share_key = (data.get("encrypted_share_key") or "").strip()
+        if not encrypted_share_key:
+            return jsonify({"error": "encrypted_share_key is required"}), 400
+
+        private_key_pem = sess.get("private_key_pem")
+        if not private_key_pem:
+            return jsonify({"error": "RSA private key not available in active session. Please sign in again."}), 500
+
+        # 1. Decrypt share_key with requester's RSA private key
+        try:
+            share_key = rsa_decrypt_share_key(encrypted_share_key, private_key_pem)
+        except ValueError:
+            return jsonify({
+                "error": (
+                    "RSA-OAEP decryption failed: the encrypted share key blob is invalid, "
+                    "corrupted, or was encrypted for a different user."
+                )
+            }), 403
+
+        if len(share_key) != 32:
+            return jsonify({"error": "Decrypted share key has invalid length (expected 32 bytes)"}), 400
+
+        # 2. Decrypt & authenticate shared case fields using share_key + AAD
+        share_aad = _build_share_aad(share_id, sr["owner_id"], sr["requester_id"], sr["case_id"])
+        try:
+            fields_bytes = decrypt_shared_bytes(sr["shared_fields_enc_json"], share_key, aad=share_aad)
+            case_fields = json.loads(fields_bytes.decode("utf-8"))
+        except Exception:
+            return jsonify({
+                "error": (
+                    "Share key verification failed: AES-256-GCM authentication rejected "
+                    "the recovered key or the encrypted case snapshot."
+                )
+            }), 403
+
+        # 3. Decrypt shared attachment metadata (filenames & MIME types)
+        raw_atts_meta = json.loads(sr["shared_attachments_meta_json"] or "[]")
+        attachments_list = []
+        attachments_by_category = {}
+        for att_meta in raw_atts_meta:
+            try:
+                fname = decrypt_shared_bytes(att_meta["enc_filename"], share_key, aad=share_aad).decode("utf-8")
+                mime = decrypt_shared_bytes(att_meta["enc_mime_type"], share_key, aad=share_aad).decode("utf-8")
+            except Exception:
+                return jsonify({"error": "Shared attachment metadata integrity check failed"}), 403
+
+            att_summary = {
+                "id": att_meta["id"],
+                "category": att_meta["category"],
+                "filename": fname,
+                "mime_type": mime,
+                "plaintext_size": att_meta["plaintext_size"],
+                "size_bytes": att_meta["plaintext_size"],
+                "plaintext_sha256": att_meta["plaintext_sha256"],
+                "download_url": f"/api/shares/{share_id}/attachments/{att_meta['id']}/download",
+            }
+            attachments_list.append(att_summary)
+            attachments_by_category[att_meta["category"]] = att_summary
+
+        # 4. Cache unlocked share_key strictly in RAM for subsequent attachment downloads
+        sess.setdefault("unlocked_shares", {})[share_id] = share_key
+
+        return jsonify({
+            "message": "Shared case unlocked and verified via RSA-OAEP + AES-256-GCM.",
+            "share_id": share_id,
+            "owner_username": sr["owner_username"],
+            "owner_fingerprint": sr["owner_fingerprint"],
+            "case": case_fields,
+            "attachments": attachments_list,
+            "attachments_by_category": attachments_by_category,
+            "aad_verified": True,
+        }), 200
+
+    @app.route("/api/shares/<share_id>/attachments/<attachment_id>/download", methods=["GET"])
+    @login_required
+    def api_download_shared_attachment(share_id: str, attachment_id: str):
+        """
+        Requester-only download of a shared attachment snapshot.
+        Requires APPROVED status and an unlocked share_key in ACTIVE_KEY_SESSIONS.
+        Decrypts with AES-256-GCM + AAD and verifies plaintext SHA-256 integrity.
+        """
+        sess = get_current_session()
+        requester_id = sess["user_id"]
+
+        sr = get_share_request_by_id(share_id)
+        if not sr:
+            return jsonify({"error": "Share request not found"}), 404
+        if sr["requester_id"] != requester_id:
+            return jsonify({"error": "Access denied: only the designated requester can download this file"}), 403
+        if sr["status"] != "APPROVED":
+            return jsonify({"error": f"Share access denied (status is '{sr['status']}')"}), 403
+
+        unlocked_shares = sess.get("unlocked_shares") or {}
+        share_key = unlocked_shares.get(share_id)
+        if not share_key:
+            return jsonify({
+                "error": "Shared case is locked. Please unlock it with the RSA-encrypted share key first."
+            }), 403
+
+        raw_atts_meta = json.loads(sr["shared_attachments_meta_json"] or "[]")
+        att_meta = None
+        for entry in raw_atts_meta:
+            if entry["id"] == attachment_id or entry["category"] == attachment_id:
+                att_meta = entry
+                break
+
+        if not att_meta:
+            return jsonify({"error": "Shared attachment not found"}), 404
+
+        try:
+            shared_file = get_shared_vault_path(share_id, att_meta["id"])
+        except ValueError as e:
+            return jsonify({"error": str(e)}), 400
+
+        if not shared_file.exists():
+            return jsonify({"error": "Shared encrypted file blob not found on disk"}), 404
+
+        with open(shared_file, "rb") as f:
+            ciphertext = f.read()
+
+        share_aad = _build_share_aad(share_id, sr["owner_id"], sr["requester_id"], sr["case_id"])
+        try:
+            plaintext = decrypt_shared_bytes((att_meta, ciphertext), share_key, aad=share_aad)
+        except ValueError as e:
+            return jsonify({"error": f"Shared attachment decryption failed: {str(e)}"}), 400
+
+        computed_sha256 = hashlib.sha256(plaintext).hexdigest()
+        if computed_sha256 != att_meta["plaintext_sha256"]:
+            return jsonify({
+                "error": "Shared evidence integrity failure: SHA-256 mismatch!",
+                "computed": computed_sha256,
+                "expected": att_meta["plaintext_sha256"],
+            }), 400
+
+        try:
+            orig_filename = decrypt_shared_bytes(att_meta["enc_filename"], share_key, aad=share_aad).decode("utf-8")
+            orig_mime = decrypt_shared_bytes(att_meta["enc_mime_type"], share_key, aad=share_aad).decode("utf-8")
+        except Exception:
+            orig_filename = f"shared_{att_meta['category']}.dat"
+            orig_mime = "application/octet-stream"
+
+        response = Response(plaintext, mimetype=orig_mime)
+        response.headers["Content-Disposition"] = f'inline; filename="{orig_filename}"'
+        response.headers["X-Decryption-Cipher"] = "AES-256-GCM-SHARED"
+        response.headers["X-SHA256-Verified"] = "true"
+        return response
 
     return app
 
