@@ -152,8 +152,20 @@ function escapeHtml(value) {
 }
 
 function svgIcon(name, sizeClass = '') {
+  const iconMap = {
+    'key': 'key-round',
+    'check-circle': 'check-circle-2',
+    'x-circle': 'alert-circle'
+  };
+  const lucideName = iconMap[name] || name;
   const cls = sizeClass ? `icon ${sizeClass}` : 'icon';
-  return `<svg class="${cls}" aria-hidden="true"><use href="#icon-${name}"></use></svg>`;
+  return `<i data-lucide="${escapeHtml(lucideName)}" class="${cls}" aria-hidden="true"></i>`;
+}
+
+function refreshIcons() {
+  if (window.lucide && typeof window.lucide.createIcons === 'function') {
+    window.lucide.createIcons();
+  }
 }
 
 function shortenFingerprint(fp) {
@@ -252,6 +264,8 @@ async function checkSession() {
 }
 
 function renderAuthenticatedState() {
+  const appHeader = document.getElementById('appHeader');
+  if (appHeader) appHeader.classList.remove('hidden');
   document.getElementById('authView').classList.add('hidden');
   document.getElementById('authenticatedPortal').classList.remove('hidden');
   document.getElementById('userHeaderProfile').classList.remove('hidden');
@@ -263,17 +277,20 @@ function renderAuthenticatedState() {
   const headerFpEl = document.getElementById('headerRsaFingerprint');
   if (headerFpEl) {
     headerFpEl.innerHTML = fp
-      ? `${svgIcon('key', 'icon-sm')} RSA: ${escapeHtml(shortenFingerprint(fp))}`
-      : `${svgIcon('key', 'icon-sm')} RSA: Initializing`;
+      ? `${svgIcon('key-round', 'icon-sm')}<span>RSA: ${escapeHtml(shortenFingerprint(fp))}</span>`
+      : `${svgIcon('key-round', 'icon-sm')}<span>RSA: Initializing</span>`;
     headerFpEl.title = fp ? `RSA-2048 SHA-256 Fingerprint (click to copy):\n${fp}` : 'RSA-2048 public key fingerprint';
   }
   const sharingFpEl = document.getElementById('sharingMyFingerprint');
   if (sharingFpEl) {
     sharingFpEl.textContent = fp || 'Unavailable — sign in again to initialize RSA-2048 keypair';
   }
+  refreshIcons();
 }
 
 function renderLoggedOutState() {
+  const appHeader = document.getElementById('appHeader');
+  if (appHeader) appHeader.classList.add('hidden');
   document.getElementById('authView').classList.remove('hidden');
   document.getElementById('authenticatedPortal').classList.add('hidden');
   document.getElementById('userHeaderProfile').classList.add('hidden');
@@ -590,9 +607,10 @@ function setupAttachmentDetails(c) {
         <div class="ktp-fallback-icon">${svgIcon('id-card', 'icon-lg')}</div>
         <div class="ktp-fallback-title">REPUBLIK INDONESIA — e-KTP</div>
         <div class="ktp-fallback-nik">NIK: ${escapeHtml(c.nik || '3171012304920005')}</div>
-        <div class="ktp-fallback-status">${svgIcon('check-circle', 'icon-sm')} Decrypted via ${escapeHtml(cipher.toUpperCase())}</div>
+        <div class="ktp-fallback-status">${svgIcon('check-circle-2', 'icon-sm')} Decrypted via ${escapeHtml(cipher.toUpperCase())}</div>
       </div>
     `;
+    refreshIcons();
   };
   imgPreview.src = idScanUrl;
   imgPreview.classList.remove('hidden');
@@ -726,7 +744,8 @@ async function handleNewCaseSubmit(e) {
   const btnSubmit = document.getElementById('btnSubmitNewCase');
   const originalText = btnSubmit.innerHTML;
   btnSubmit.disabled = true;
-  btnSubmit.innerHTML = `${svgIcon('lock')} Encrypting with AES, DES &amp; RC4...`;
+  btnSubmit.innerHTML = `${svgIcon('lock', 'icon-sm')} Encrypting &amp; Saving...`;
+  refreshIcons();
 
   const formData = new FormData(form);
 
@@ -754,6 +773,7 @@ async function handleNewCaseSubmit(e) {
   } finally {
     btnSubmit.disabled = false;
     btnSubmit.innerHTML = originalText;
+    refreshIcons();
   }
 }
 
@@ -799,34 +819,76 @@ function renderBenchmarkResults(data) {
     const o = sc.office_doc?.ciphers;
     const v = sc.video_evidence?.ciphers;
     if (tbody && p && k && o && v) {
+      const chartBox = document.getElementById('throughputChartBox');
+      if (chartBox) {
+        const rows = [
+          { label: 'Scanned KTP (500 KB)', c: k },
+          { label: 'Office e-Statement (2 MB)', c: o },
+          { label: 'ATM CCTV Video (8 MB)', c: v }
+        ];
+        const maxTp = Math.max(
+          1,
+          ...rows.flatMap(r => [
+            Number(r.c.aes_cbc.enc_throughput_mb_s) || 0,
+            Number(r.c.rc4.enc_throughput_mb_s) || 0,
+            Number(r.c.des_cbc.enc_throughput_mb_s) || 0
+          ])
+        );
+        const fmt = (val) => `${Number(val).toLocaleString('en-US', { maximumFractionDigits: 1 })} MB/s`;
+        const pct = (val) => Math.max(0, Math.min(100, ((Number(val) || 0) / maxTp) * 100)).toFixed(1);
+
+        chartBox.innerHTML = rows.map(r => `
+          <div class="chart-row">
+            <span class="chart-row-label">${escapeHtml(r.label)}</span>
+            <div class="metric-bars-list">
+              <div class="metric-bar-row">
+                <span class="metric-bar-label">AES</span>
+                <div class="metric-bar-track"><div class="metric-bar-fill bar-aes" style="width: ${pct(r.c.aes_cbc.enc_throughput_mb_s)}%;"></div></div>
+                <span class="metric-bar-value">${fmt(r.c.aes_cbc.enc_throughput_mb_s)}</span>
+              </div>
+              <div class="metric-bar-row">
+                <span class="metric-bar-label">RC4</span>
+                <div class="metric-bar-track"><div class="metric-bar-fill bar-rc4" style="width: ${pct(r.c.rc4.enc_throughput_mb_s)}%;"></div></div>
+                <span class="metric-bar-value">${fmt(r.c.rc4.enc_throughput_mb_s)}</span>
+              </div>
+              <div class="metric-bar-row">
+                <span class="metric-bar-label">DES</span>
+                <div class="metric-bar-track"><div class="metric-bar-fill bar-des" style="width: ${pct(r.c.des_cbc.enc_throughput_mb_s)}%;"></div></div>
+                <span class="metric-bar-value">${fmt(r.c.des_cbc.enc_throughput_mb_s)}</span>
+              </div>
+            </div>
+          </div>
+        `).join('');
+      }
+
       tbody.innerHTML = `
         <tr>
           <th scope="row">Personal &amp; ATM Fields</th>
           <td>512 Bytes</td>
-          <td>${p.aes_cbc.enc_throughput_mb_s} MB/s &bull; ${p.aes_cbc.mean_enc_ms} ms</td>
-          <td>${p.des_cbc.enc_throughput_mb_s} MB/s &bull; ${p.des_cbc.mean_enc_ms} ms</td>
-          <td>${p.rc4.enc_throughput_mb_s} MB/s &bull; ${p.rc4.mean_enc_ms} ms</td>
+          <td>${p.aes_cbc.enc_throughput_mb_s} MB/s &middot; ${p.aes_cbc.mean_enc_ms} ms</td>
+          <td>${p.des_cbc.enc_throughput_mb_s} MB/s &middot; ${p.des_cbc.mean_enc_ms} ms</td>
+          <td>${p.rc4.enc_throughput_mb_s} MB/s &middot; ${p.rc4.mean_enc_ms} ms</td>
         </tr>
         <tr>
           <th scope="row">Scanned KTP ID Document</th>
           <td>500 KB</td>
-          <td><strong>${k.aes_cbc.enc_throughput_mb_s} MB/s &bull; ${k.aes_cbc.mean_enc_ms} ms</strong></td>
-          <td>${k.des_cbc.enc_throughput_mb_s} MB/s &bull; ${k.des_cbc.mean_enc_ms} ms</td>
-          <td>${k.rc4.enc_throughput_mb_s} MB/s &bull; ${k.rc4.mean_enc_ms} ms</td>
+          <td><strong>${k.aes_cbc.enc_throughput_mb_s} MB/s &middot; ${k.aes_cbc.mean_enc_ms} ms</strong></td>
+          <td>${k.des_cbc.enc_throughput_mb_s} MB/s &middot; ${k.des_cbc.mean_enc_ms} ms</td>
+          <td>${k.rc4.enc_throughput_mb_s} MB/s &middot; ${k.rc4.mean_enc_ms} ms</td>
         </tr>
         <tr>
           <th scope="row">Office e-Statement / Ledger</th>
           <td>2.0 MB</td>
-          <td><strong>${o.aes_cbc.enc_throughput_mb_s} MB/s &bull; ${o.aes_cbc.mean_enc_ms} ms</strong></td>
-          <td>${o.des_cbc.enc_throughput_mb_s} MB/s &bull; ${o.des_cbc.mean_enc_ms} ms</td>
-          <td>${o.rc4.enc_throughput_mb_s} MB/s &bull; ${o.rc4.mean_enc_ms} ms</td>
+          <td><strong>${o.aes_cbc.enc_throughput_mb_s} MB/s &middot; ${o.aes_cbc.mean_enc_ms} ms</strong></td>
+          <td>${o.des_cbc.enc_throughput_mb_s} MB/s &middot; ${o.des_cbc.mean_enc_ms} ms</td>
+          <td>${o.rc4.enc_throughput_mb_s} MB/s &middot; ${o.rc4.mean_enc_ms} ms</td>
         </tr>
         <tr>
           <th scope="row">ATM CCTV Video Evidence</th>
           <td>8.0 MB</td>
-          <td><strong>${v.aes_cbc.enc_throughput_mb_s} MB/s &bull; ${v.aes_cbc.mean_enc_ms} ms</strong></td>
-          <td>${v.des_cbc.enc_throughput_mb_s} MB/s &bull; ${v.des_cbc.mean_enc_ms} ms</td>
-          <td>${v.rc4.enc_throughput_mb_s} MB/s &bull; ${v.rc4.mean_enc_ms} ms</td>
+          <td><strong>${v.aes_cbc.enc_throughput_mb_s} MB/s &middot; ${v.aes_cbc.mean_enc_ms} ms</strong></td>
+          <td>${v.des_cbc.enc_throughput_mb_s} MB/s &middot; ${v.des_cbc.mean_enc_ms} ms</td>
+          <td>${v.rc4.enc_throughput_mb_s} MB/s &middot; ${v.rc4.mean_enc_ms} ms</td>
         </tr>
       `;
     }
@@ -951,9 +1013,13 @@ async function loadSharingWorkspace() {
 
 function getStatusBadgeHtml(status) {
   const s = (status || 'PENDING').toUpperCase();
-  if (s === 'APPROVED') return `<span class="badge badge-success">${svgIcon('check-circle', 'icon-sm')} APPROVED</span>`;
-  if (s === 'REVOKED') return `<span class="badge badge-danger">${svgIcon('ban', 'icon-sm')} REVOKED</span>`;
-  return `<span class="badge badge-warning">${svgIcon('clock', 'icon-sm')} PENDING</span>`;
+  if (s === 'APPROVED') {
+    return '<span class="status-pill status-pill-approved"><span class="status-dot dot-green" aria-hidden="true"></span>Approved</span>';
+  }
+  if (s === 'REVOKED') {
+    return '<span class="status-pill status-pill-revoked"><span class="status-dot dot-red" aria-hidden="true"></span>Revoked</span>';
+  }
+  return '<span class="status-pill status-pill-pending"><span class="status-dot dot-amber" aria-hidden="true"></span>Pending</span>';
 }
 
 async function loadShareDirectory() {
@@ -1059,7 +1125,8 @@ async function handleShareRequestSubmit(e) {
   const btn = document.getElementById('btnSubmitShareRequest');
   const origText = btn.innerHTML;
   btn.disabled = true;
-  btn.innerHTML = `${svgIcon('clock', 'icon-sm')} Submitting Request...`;
+  btn.innerHTML = `${svgIcon('clock', 'icon-sm')} Submitting...`;
+  refreshIcons();
 
   try {
     const res = await apiFetch('/api/shares/request', {
@@ -1087,6 +1154,7 @@ async function handleShareRequestSubmit(e) {
   } finally {
     btn.disabled = false;
     btn.innerHTML = origText;
+    refreshIcons();
   }
 }
 
@@ -1157,6 +1225,7 @@ function renderIncomingShares() {
       </div>
     `;
   }).join('');
+  refreshIcons();
 }
 
 async function handleApproveShare(shareId, btn) {
@@ -1168,7 +1237,8 @@ async function handleApproveShare(shareId, btn) {
 
   const origText = btn.innerHTML;
   btn.disabled = true;
-  btn.innerHTML = `${svgIcon('lock', 'icon-sm')} Encrypting Snapshot &amp; Wrapping Key...`;
+  btn.innerHTML = `${svgIcon('lock', 'icon-sm')} Wrapping Key...`;
+  refreshIcons();
 
   try {
     const res = await apiFetch(`/api/shares/${encodeURIComponent(shareId)}/approve`, { method: 'POST' });
@@ -1487,6 +1557,7 @@ function renderOutgoingShares() {
       </div>
     `;
   }).join('');
+  refreshIcons();
 }
 
 async function handleUnlockShare(shareId, cardEl, btn) {
@@ -1508,7 +1579,8 @@ async function handleUnlockShare(shareId, cardEl, btn) {
 
   const origText = btn.innerHTML;
   btn.disabled = true;
-  btn.innerHTML = `${svgIcon('lock', 'icon-sm')} Decrypting via RSA-OAEP...`;
+  btn.innerHTML = `${svgIcon('lock', 'icon-sm')} Decrypting...`;
+  refreshIcons();
 
   try {
     const res = await apiFetch(`/api/shares/${encodeURIComponent(shareId)}/unlock`, {
@@ -1597,6 +1669,7 @@ function setupPasswordToggles() {
         btn.innerHTML = svgIcon('eye');
         btn.setAttribute('aria-label', 'Show password');
       }
+      refreshIcons();
     });
   });
 }
@@ -1636,9 +1709,22 @@ document.addEventListener('DOMContentLoaded', async () => {
   UserInvalidFallback.init(document);
 
   // 2. Setup modal dialog light-dismiss fallbacks
+  setupDialogLightDismiss(document.getElementById('systemInfoModal'));
   setupDialogLightDismiss(document.getElementById('vaultInspectorDialog'));
   setupDialogLightDismiss(document.getElementById('tamperResultDialog'));
   setupDialogLightDismiss(document.getElementById('shareKeyModal'));
+
+  const openSystemInfo = () => {
+    const dlg = document.getElementById('systemInfoModal');
+    if (dlg) {
+      dlg.showModal();
+      refreshIcons();
+    }
+  };
+  const btnOpenSysInfo = document.getElementById('btnOpenSystemInfo');
+  if (btnOpenSysInfo) btnOpenSysInfo.addEventListener('click', openSystemInfo);
+  const btnHeaderSysInfo = document.getElementById('btnHeaderSystemInfo');
+  if (btnHeaderSysInfo) btnHeaderSysInfo.addEventListener('click', openSystemInfo);
 
   // 3. UI interactions
   setupAuthTabs();
@@ -1694,8 +1780,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     const ok = await copyTextToClipboard(fp);
     if (ok && triggerEl) {
       const origHtml = triggerEl.innerHTML;
-      triggerEl.innerHTML = `${svgIcon('check-circle', 'icon-sm')} Fingerprint Copied`;
-      setTimeout(() => { triggerEl.innerHTML = origHtml; }, 1800);
+      triggerEl.innerHTML = `${svgIcon('check-circle-2', 'icon-sm')}<span>Copied</span>`;
+      refreshIcons();
+      setTimeout(() => {
+        triggerEl.innerHTML = origHtml;
+        refreshIcons();
+      }, 1800);
     }
   };
   const btnCopyMyFp = document.getElementById('btnCopyMyFingerprint');
@@ -1745,6 +1835,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
-  // 11. Check initial session
+  // 11. Render initial Lucide icons and check initial session
+  refreshIcons();
   await checkSession();
 });
