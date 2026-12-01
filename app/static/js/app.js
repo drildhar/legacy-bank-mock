@@ -135,8 +135,50 @@ const AppState = {
   cases: [],
   selectedCaseId: null,
   selectedCaseData: null,
-  latestBenchmark: null
+  latestBenchmark: null,
+  shareDirectory: [],
+  incomingShares: [],
+  outgoingShares: [],
+  unlockedSharedCases: {}
 };
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function shortenFingerprint(fp) {
+  if (!fp || typeof fp !== 'string') return 'Unavailable';
+  if (fp.length <= 26) return fp;
+  return `${fp.slice(0, 14)}…${fp.slice(-11)}`;
+}
+
+async function copyTextToClipboard(text) {
+  if (!text) return false;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch (_) {}
+  try {
+    const tmp = document.createElement('textarea');
+    tmp.value = text;
+    tmp.style.position = 'fixed';
+    tmp.style.opacity = '0';
+    document.body.appendChild(tmp);
+    tmp.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(tmp);
+    return ok;
+  } catch (_) {
+    return false;
+  }
+}
 
 // Resilient API Fetch Helper (Handles /api/auth/* and /api/* interchangeable paths)
 async function apiFetch(url, options = {}) {
@@ -211,6 +253,17 @@ function renderAuthenticatedState() {
 
   const username = AppState.currentUser ? (AppState.currentUser.username || AppState.currentUser.full_name || 'Customer') : 'Customer';
   document.getElementById('headerUsername').textContent = username;
+
+  const fp = AppState.currentUser && AppState.currentUser.public_key_fingerprint ? AppState.currentUser.public_key_fingerprint : null;
+  const headerFpEl = document.getElementById('headerRsaFingerprint');
+  if (headerFpEl) {
+    headerFpEl.textContent = fp ? `🔑 RSA: ${shortenFingerprint(fp)}` : '🔑 RSA: Initializing';
+    headerFpEl.title = fp ? `RSA-2048 SHA-256 Fingerprint (click to copy):\n${fp}` : 'RSA-2048 public key fingerprint';
+  }
+  const sharingFpEl = document.getElementById('sharingMyFingerprint');
+  if (sharingFpEl) {
+    sharingFpEl.textContent = fp || 'Unavailable — sign in again to initialize RSA-2048 keypair';
+  }
 }
 
 function renderLoggedOutState() {
@@ -310,6 +363,10 @@ async function handleSignOut() {
   AppState.cases = [];
   AppState.selectedCaseId = null;
   AppState.selectedCaseData = null;
+  AppState.shareDirectory = [];
+  AppState.incomingShares = [];
+  AppState.outgoingShares = [];
+  AppState.unlockedSharedCases = {};
   renderLoggedOutState();
 }
 
@@ -873,7 +930,606 @@ async function simulateTamperTest(e) {
 }
 
 // ============================================================================
-// 9. TAB NAVIGATION & UI BINDINGS
+// 9. DATA SHARING & SECURE RSA-OAEP KEY EXCHANGE (TAB 4)
+// ============================================================================
+
+async function loadSharingWorkspace() {
+  if (!AppState.currentUser) return;
+  await Promise.all([
+    loadShareDirectory(),
+    loadIncomingShares(),
+    loadOutgoingShares()
+  ]);
+}
+
+function getStatusBadgeHtml(status) {
+  const s = (status || 'PENDING').toUpperCase();
+  if (s === 'APPROVED') return '<span class="badge badge-success">✅ APPROVED</span>';
+  if (s === 'REVOKED') return '<span class="badge badge-danger">⛔ REVOKED</span>';
+  return '<span class="badge badge-warning">⏳ PENDING</span>';
+}
+
+async function loadShareDirectory() {
+  const select = document.getElementById('shareTargetCaseSelect');
+  const badge = document.getElementById('directoryCountBadge');
+  const ownerMeta = document.getElementById('selectedCaseOwnerMeta');
+  if (!select) return;
+
+  try {
+    const res = await apiFetch('/api/shares/directory');
+    if (!res.ok) {
+      select.innerHTML = '<option value="">Unable to load directory</option>';
+      return;
+    }
+    const data = await res.json();
+    const users = data.users || [];
+    AppState.shareDirectory = users;
+
+    let totalCases = 0;
+    const prevValue = select.value;
+    select.innerHTML = '';
+
+    const placeholder = document.createElement('option');
+    placeholder.value = '';
+    placeholder.textContent = '-- Select another customer\'s case reference --';
+    select.appendChild(placeholder);
+
+    users.forEach(user => {
+      const cases = user.cases || [];
+      if (cases.length === 0) return;
+
+      const group = document.createElement('optgroup');
+      const fpShort = shortenFingerprint(user.public_key_fingerprint);
+      group.label = `${user.username} (${user.email}) — RSA: ${fpShort}`;
+
+      cases.forEach(c => {
+        totalCases += 1;
+        const opt = document.createElement('option');
+        opt.value = c.case_id;
+        const filedDate = c.created_at ? new Date(c.created_at).toLocaleDateString() : '';
+        opt.textContent = `${c.case_reference} • ${c.atm_terminal_id}${filedDate ? ' • ' + filedDate : ''}`;
+        opt.dataset.ownerUsername = user.username || '';
+        opt.dataset.ownerEmail = user.email || '';
+        opt.dataset.ownerFingerprint = user.public_key_fingerprint || 'Not initialized';
+        group.appendChild(opt);
+      });
+
+      select.appendChild(group);
+    });
+
+    if (badge) {
+      badge.textContent = `${totalCases} Shareable Case${totalCases === 1 ? '' : 's'}`;
+    }
+
+    if (totalCases === 0) {
+      placeholder.textContent = '-- No other users have filed dispute cases yet --';
+      if (ownerMeta) ownerMeta.classList.add('hidden');
+    } else if (prevValue) {
+      select.value = prevValue;
+      updateSelectedCaseOwnerMeta();
+    } else if (ownerMeta) {
+      ownerMeta.classList.add('hidden');
+    }
+  } catch (err) {
+    console.error('Failed to load share directory:', err);
+    select.innerHTML = '<option value="">Network error loading directory</option>';
+  }
+}
+
+function updateSelectedCaseOwnerMeta() {
+  const select = document.getElementById('shareTargetCaseSelect');
+  const box = document.getElementById('selectedCaseOwnerMeta');
+  if (!select || !box) return;
+
+  const opt = select.options[select.selectedIndex];
+  if (!opt || !opt.value) {
+    box.classList.add('hidden');
+    return;
+  }
+  document.getElementById('selectedOwnerName').textContent = `${opt.dataset.ownerUsername} (${opt.dataset.ownerEmail})`;
+  document.getElementById('selectedOwnerFp').textContent = opt.dataset.ownerFingerprint || 'Unavailable';
+  box.classList.remove('hidden');
+}
+
+async function handleShareRequestSubmit(e) {
+  e.preventDefault();
+  const form = e.target;
+  const alertBox = document.getElementById('shareRequestAlert');
+  alertBox.classList.add('hidden');
+  alertBox.classList.remove('alert-error', 'alert-success');
+  alertBox.textContent = '';
+
+  const caseId = document.getElementById('shareTargetCaseSelect').value.trim();
+  const reason = document.getElementById('shareRequestReason').value.trim();
+
+  if (!caseId || !reason) {
+    alertBox.textContent = 'Please select a target dispute case and enter a valid reason.';
+    alertBox.classList.add('alert-error');
+    alertBox.classList.remove('hidden');
+    return;
+  }
+
+  const btn = document.getElementById('btnSubmitShareRequest');
+  const origText = btn.innerHTML;
+  btn.disabled = true;
+  btn.innerHTML = '⏳ Submitting Request...';
+
+  try {
+    const res = await apiFetch('/api/shares/request', {
+      method: 'POST',
+      body: JSON.stringify({ case_id: caseId, reason })
+    });
+    const data = await res.json();
+
+    if (res.ok) {
+      form.reset();
+      updateSelectedCaseOwnerMeta();
+      alertBox.textContent = '✅ Access request submitted! Once the owner approves and sends you the RSA-OAEP encrypted key via WhatsApp/Email, unlock it in Section C below.';
+      alertBox.classList.add('alert-success');
+      alertBox.classList.remove('hidden');
+      await loadOutgoingShares();
+    } else {
+      alertBox.textContent = `❌ ${data.error || 'Could not submit share request.'}`;
+      alertBox.classList.add('alert-error');
+      alertBox.classList.remove('hidden');
+    }
+  } catch (err) {
+    alertBox.textContent = '❌ Network error submitting share request.';
+    alertBox.classList.add('alert-error');
+    alertBox.classList.remove('hidden');
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = origText;
+  }
+}
+
+async function loadIncomingShares() {
+  try {
+    const res = await apiFetch('/api/shares/incoming');
+    if (res.ok) {
+      const data = await res.json();
+      AppState.incomingShares = data.requests || [];
+      renderIncomingShares();
+    }
+  } catch (err) {
+    console.error('Failed to load incoming shares:', err);
+  }
+}
+
+function renderIncomingShares() {
+  const container = document.getElementById('incomingSharesList');
+  const badge = document.getElementById('incomingSharesBadge');
+  if (!container) return;
+
+  const list = AppState.incomingShares || [];
+  if (badge) badge.textContent = `${list.length} Request${list.length === 1 ? '' : 's'}`;
+
+  if (list.length === 0) {
+    container.innerHTML = '<div class="empty-placeholder"><p>No incoming share requests for your dispute cases yet.</p></div>';
+    return;
+  }
+
+  container.innerHTML = list.map(req => {
+    const status = (req.status || 'PENDING').toUpperCase();
+    const createdStr = req.created_at ? new Date(req.created_at).toLocaleString() : '';
+    const approveBtn = status === 'PENDING'
+      ? `<button type="button" class="btn btn-sm btn-success btn-approve-share" data-share-id="${escapeHtml(req.id)}">🔑 Approve &amp; Generate Share Key</button>`
+      : '';
+    const revokeBtn = (status === 'PENDING' || status === 'APPROVED')
+      ? `<button type="button" class="btn btn-sm btn-outline-danger btn-revoke-share" data-share-id="${escapeHtml(req.id)}">⛔ Revoke Access</button>`
+      : '<span class="revoked-note">Snapshot purged &amp; access permanently revoked.</span>';
+
+    return `
+      <div class="share-card share-card-${escapeHtml(status.toLowerCase())}">
+        <div class="share-card-top">
+          <div>
+            <div class="share-card-title">
+              <strong>${escapeHtml(req.case_reference)}</strong>
+              <span class="share-terminal-tag">${escapeHtml(req.atm_terminal_id || '')}</span>
+            </div>
+            <div class="share-card-sub">
+              Requested by <strong>${escapeHtml(req.requester_username)}</strong> &bull; ${escapeHtml(createdStr)}
+            </div>
+          </div>
+          ${getStatusBadgeHtml(status)}
+        </div>
+
+        <div class="share-fp-row">
+          <span class="fp-row-label">Requester RSA-2048 Fingerprint:</span>
+          <code class="fp-code-inline">${escapeHtml(req.requester_fingerprint || 'Not initialized')}</code>
+        </div>
+
+        <div class="share-reason-box">
+          <strong>Reason:</strong> ${escapeHtml(req.reason)}
+        </div>
+
+        <div class="share-card-actions">
+          ${approveBtn}
+          ${revokeBtn}
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+async function handleApproveShare(shareId, btn) {
+  const alertBox = document.getElementById('incomingSharesAlert');
+  if (alertBox) {
+    alertBox.classList.add('hidden');
+    alertBox.textContent = '';
+  }
+
+  const origText = btn.innerHTML;
+  btn.disabled = true;
+  btn.innerHTML = '🔐 Encrypting Snapshot &amp; Wrapping Key...';
+
+  try {
+    const res = await apiFetch(`/api/shares/${encodeURIComponent(shareId)}/approve`, { method: 'POST' });
+    const data = await res.json();
+
+    if (res.ok && data.encrypted_share_key_blob) {
+      openShareKeyModal(data);
+      await loadIncomingShares();
+    } else if (alertBox) {
+      alertBox.textContent = `❌ ${data.error || 'Failed to approve share request.'}`;
+      alertBox.classList.remove('hidden');
+    }
+  } catch (err) {
+    if (alertBox) {
+      alertBox.textContent = '❌ Network error while approving share request.';
+      alertBox.classList.remove('hidden');
+    }
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = origText;
+  }
+}
+
+function openShareKeyModal(approveData) {
+  const dialog = document.getElementById('shareKeyModal');
+  const blobEl = document.getElementById('approvedShareKeyBlob');
+  const copyStatus = document.getElementById('copyShareKeyStatus');
+  if (!dialog || !blobEl) return;
+
+  const caseRef = approveData.case_reference || approveData.case_id || '';
+  const recipient = approveData.requester_username || 'Requester';
+  const recipientFp = approveData.requester_fingerprint || '--';
+  const keyBlob = approveData.encrypted_share_key_blob || '';
+
+  document.getElementById('modalShareCaseRef').textContent = caseRef;
+  document.getElementById('modalShareRecipient').textContent = recipient;
+  document.getElementById('modalShareRecipientFp').textContent = recipientFp;
+  blobEl.value = keyBlob;
+
+  if (copyStatus) {
+    copyStatus.classList.add('hidden');
+    copyStatus.textContent = '';
+  }
+
+  const messageText = [
+    `[Bank Nusantara Secure Vault - Out-of-Band Key Delivery]`,
+    `Case Reference: ${caseRef}`,
+    `Share ID: ${approveData.share_id}`,
+    `Recipient: ${recipient}`,
+    ``,
+    `RSA-OAEP (SHA-256) Encrypted Share Key (Base64):`,
+    keyBlob,
+    ``,
+    `Paste this encrypted key into "Data Sharing -> Shared With Me -> Unlock Case" to decrypt with your RSA-2048 private key.`
+  ].join('\n');
+
+  const waLink = document.getElementById('btnDeliverWhatsApp');
+  if (waLink) {
+    waLink.href = `https://wa.me/?text=${encodeURIComponent(messageText)}`;
+  }
+  const emailLink = document.getElementById('btnDeliverEmail');
+  if (emailLink) {
+    const subject = `Bank Nusantara Secure Share Key — ${caseRef}`;
+    emailLink.href = `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(messageText)}`;
+  }
+
+  dialog.showModal();
+}
+
+async function handleRevokeShare(shareId, btn) {
+  const alertBox = document.getElementById('incomingSharesAlert');
+  if (alertBox) {
+    alertBox.classList.add('hidden');
+    alertBox.textContent = '';
+  }
+
+  const origText = btn.innerHTML;
+  btn.disabled = true;
+  btn.innerHTML = '⏳ Revoking...';
+
+  try {
+    const res = await apiFetch(`/api/shares/${encodeURIComponent(shareId)}/revoke`, { method: 'POST' });
+    const data = await res.json();
+    if (res.ok) {
+      delete AppState.unlockedSharedCases[shareId];
+      await Promise.all([loadIncomingShares(), loadOutgoingShares()]);
+    } else if (alertBox) {
+      alertBox.textContent = `❌ ${data.error || 'Failed to revoke share access.'}`;
+      alertBox.classList.remove('hidden');
+    }
+  } catch (err) {
+    if (alertBox) {
+      alertBox.textContent = '❌ Network error while revoking share access.';
+      alertBox.classList.remove('hidden');
+    }
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = origText;
+  }
+}
+
+async function loadOutgoingShares() {
+  try {
+    const res = await apiFetch('/api/shares/outgoing');
+    if (res.ok) {
+      const data = await res.json();
+      AppState.outgoingShares = data.requests || [];
+
+      // Prune client cache if share is no longer approved/unlocked
+      const activeIds = new Set(
+        AppState.outgoingShares
+          .filter(r => r.status === 'APPROVED' && r.is_unlocked)
+          .map(r => r.id)
+      );
+      Object.keys(AppState.unlockedSharedCases).forEach(sid => {
+        if (!activeIds.has(sid)) {
+          delete AppState.unlockedSharedCases[sid];
+        }
+      });
+
+      renderOutgoingShares();
+    }
+  } catch (err) {
+    console.error('Failed to load outgoing shares:', err);
+  }
+}
+
+function renderUnlockedSharedCaseHtml(shareId, unlockedData) {
+  const c = unlockedData.case || {};
+  const atts = unlockedData.attachments || [];
+  const byCat = unlockedData.attachments_by_category || {};
+  const idScan = byCat.id_scan || atts.find(a => a.category === 'id_scan');
+  const officeDoc = byCat.office_doc || atts.find(a => a.category === 'office_doc');
+  const videoDoc = byCat.video_evidence || atts.find(a => a.category === 'video_evidence');
+
+  const idUrl = idScan ? `/api/shares/${encodeURIComponent(shareId)}/attachments/${encodeURIComponent(idScan.id)}/download` : '#';
+  const docUrl = officeDoc ? `/api/shares/${encodeURIComponent(shareId)}/attachments/${encodeURIComponent(officeDoc.id)}/download` : '#';
+  const vidUrl = videoDoc ? `/api/shares/${encodeURIComponent(shareId)}/attachments/${encodeURIComponent(videoDoc.id)}/download` : '#';
+
+  return `
+    <div class="unlocked-shared-panel">
+      <div class="unlocked-banner">
+        <strong>🔓 Unlocked via RSA-OAEP + AES-256-GCM</strong>
+        <span class="badge badge-success">✅ AAD &amp; Integrity Tag Verified</span>
+      </div>
+
+      <div class="tiers-grid">
+        <div class="tier-card tier-1-card">
+          <div class="tier-card-header">
+            <span class="tier-tag">Shared Tier 1 &bull; General Personal Data</span>
+            <h4>Customer Identity</h4>
+          </div>
+          <dl class="data-pair-list">
+            <div class="data-pair"><dt>Full Name:</dt><dd>${escapeHtml(c.full_name)}</dd></div>
+            <div class="data-pair"><dt>16-Digit NIK:</dt><dd><code>${escapeHtml(c.nik)}</code></dd></div>
+            <div class="data-pair"><dt>Phone:</dt><dd>${escapeHtml(c.phone)}</dd></div>
+            <div class="data-pair"><dt>Mother's Maiden Name:</dt><dd><em>${escapeHtml(c.mothers_maiden_name)}</em></dd></div>
+          </dl>
+        </div>
+
+        <div class="tier-card tier-2-card">
+          <div class="tier-card-header">
+            <span class="tier-tag">Shared Tier 2 &bull; Specific Financial Data</span>
+            <h4>ATM Dispute Details</h4>
+          </div>
+          <dl class="data-pair-list">
+            <div class="data-pair"><dt>Disputed Amount:</dt><dd class="text-amount">${escapeHtml(formatIDR(c.disputed_amount || c.dispute_amount))}</dd></div>
+            <div class="data-pair"><dt>Card PAN:</dt><dd><code>${escapeHtml(c.card_pan)}</code></dd></div>
+            <div class="data-pair"><dt>Account Number:</dt><dd><code>${escapeHtml(c.account_number)}</code></dd></div>
+            <div class="data-pair"><dt>ATM STAN:</dt><dd><code>${escapeHtml(c.atm_stan)}</code></dd></div>
+            <div class="data-pair narrative-pair"><dt>Incident Narrative:</dt><dd>${escapeHtml(c.incident_narrative)}</dd></div>
+          </dl>
+        </div>
+      </div>
+
+      <div class="shared-attachments-grid attachments-grid">
+        ${idScan ? `
+          <div class="attachment-card">
+            <div class="attachment-header">
+              <span class="attachment-badge">Shared ID Scan &bull; AES-256-GCM</span>
+              <h5>1. Scanned KTP / ID Card</h5>
+            </div>
+            <div class="attachment-preview">
+              <img src="${escapeHtml(idUrl)}" alt="Shared decrypted KTP scan" class="preview-media-img">
+            </div>
+            <div class="attachment-meta">
+              <span class="file-name">${escapeHtml(idScan.filename)}</span>
+              <span class="file-size">${((idScan.plaintext_size || 0) / 1024).toFixed(1)} KB</span>
+            </div>
+            <div class="attachment-actions">
+              <a href="${escapeHtml(idUrl)}" class="btn btn-sm btn-primary" download>⬇️ Download Verified ID Scan</a>
+            </div>
+          </div>
+        ` : ''}
+
+        ${officeDoc ? `
+          <div class="attachment-card">
+            <div class="attachment-header">
+              <span class="attachment-badge">Shared Office Doc &bull; AES-256-GCM</span>
+              <h5>2. Bank e-Statement / Affidavit</h5>
+            </div>
+            <div class="attachment-preview office-doc-preview">
+              <div class="doc-icon-preview">📑</div>
+              <div class="doc-preview-info">
+                <strong>${escapeHtml(officeDoc.filename)}</strong>
+                <p>${((officeDoc.plaintext_size || 0) / 1024).toFixed(1)} KB</p>
+                <span class="badge badge-success">SHA-256 Verified</span>
+              </div>
+            </div>
+            <div class="attachment-meta">
+              <span class="file-name">${escapeHtml(officeDoc.filename)}</span>
+              <span class="file-size">${((officeDoc.plaintext_size || 0) / 1024).toFixed(1)} KB</span>
+            </div>
+            <div class="attachment-actions">
+              <a href="${escapeHtml(docUrl)}" class="btn btn-sm btn-primary" download>⬇️ Download Verified Document</a>
+            </div>
+          </div>
+        ` : ''}
+
+        ${videoDoc ? `
+          <div class="attachment-card">
+            <div class="attachment-header">
+              <span class="attachment-badge">Shared CCTV Video &bull; AES-256-GCM</span>
+              <h5>3. ATM CCTV / e-KYC Video</h5>
+            </div>
+            <div class="attachment-preview video-preview-box">
+              <video controls preload="metadata" class="preview-media-video" src="${escapeHtml(vidUrl)}">
+                <p>Your browser does not support HTML5 video.</p>
+              </video>
+            </div>
+            <div class="attachment-meta">
+              <span class="file-name">${escapeHtml(videoDoc.filename)}</span>
+              <span class="file-size">${((videoDoc.plaintext_size || 0) / (1024 * 1024)).toFixed(2)} MB</span>
+            </div>
+            <div class="attachment-actions">
+              <a href="${escapeHtml(vidUrl)}" class="btn btn-sm btn-primary" download>⬇️ Download Verified Video</a>
+            </div>
+          </div>
+        ` : ''}
+      </div>
+    </div>
+  `;
+}
+
+function renderOutgoingShares() {
+  const container = document.getElementById('outgoingSharesList');
+  const badge = document.getElementById('outgoingSharesBadge');
+  if (!container) return;
+
+  const list = AppState.outgoingShares || [];
+  if (badge) badge.textContent = `${list.length} Request${list.length === 1 ? '' : 's'}`;
+
+  if (list.length === 0) {
+    container.innerHTML = '<div class="empty-placeholder"><p>You have not requested access to any dispute cases yet.</p></div>';
+    return;
+  }
+
+  container.innerHTML = list.map(req => {
+    const status = (req.status || 'PENDING').toUpperCase();
+    const createdStr = req.created_at ? new Date(req.created_at).toLocaleString() : '';
+    const unlockedData = AppState.unlockedSharedCases[req.id];
+
+    let bodyHtml = '';
+    if (status === 'PENDING') {
+      bodyHtml = '<p class="share-status-note">⏳ Waiting for case owner to verify your RSA-2048 fingerprint and approve.</p>';
+    } else if (status === 'REVOKED') {
+      bodyHtml = '<p class="share-status-note revoked-note">⛔ Access was revoked by the case owner. All shared encrypted snapshots have been permanently deleted.</p>';
+    } else if (status === 'APPROVED') {
+      bodyHtml = `
+        <div class="share-unlock-box">
+          <label for="unlockInput-${escapeHtml(req.id)}" class="unlock-label">
+            Paste RSA-OAEP Encrypted Share Key (received out-of-band via WhatsApp or Email):
+          </label>
+          <div class="unlock-input-row">
+            <textarea
+              id="unlockInput-${escapeHtml(req.id)}"
+              class="share-key-paste-input"
+              rows="3"
+              placeholder="Paste Base64 encrypted share key blob here..."
+            ></textarea>
+            <button type="button" class="btn btn-primary btn-unlock-share" data-share-id="${escapeHtml(req.id)}">
+              🔓 Unlock Case
+            </button>
+          </div>
+          <div class="alert-box alert-error share-unlock-alert hidden" role="alert"></div>
+        </div>
+        ${unlockedData ? renderUnlockedSharedCaseHtml(req.id, unlockedData) : ''}
+      `;
+    }
+
+    return `
+      <div class="share-card share-card-${escapeHtml(status.toLowerCase())}" data-share-card="${escapeHtml(req.id)}">
+        <div class="share-card-top">
+          <div>
+            <div class="share-card-title">
+              <strong>${escapeHtml(req.case_reference)}</strong>
+              <span class="share-terminal-tag">${escapeHtml(req.atm_terminal_id || '')}</span>
+            </div>
+            <div class="share-card-sub">
+              Case Owner: <strong>${escapeHtml(req.owner_username)}</strong> &bull; Requested ${escapeHtml(createdStr)}
+            </div>
+          </div>
+          ${getStatusBadgeHtml(status)}
+        </div>
+
+        <div class="share-fp-row">
+          <span class="fp-row-label">Owner RSA-2048 Fingerprint:</span>
+          <code class="fp-code-inline">${escapeHtml(req.owner_fingerprint || 'Not initialized')}</code>
+        </div>
+
+        <div class="share-reason-box">
+          <strong>Your Reason:</strong> ${escapeHtml(req.reason)}
+        </div>
+
+        ${bodyHtml}
+      </div>
+    `;
+  }).join('');
+}
+
+async function handleUnlockShare(shareId, cardEl, btn) {
+  const input = cardEl.querySelector('.share-key-paste-input');
+  const alertBox = cardEl.querySelector('.share-unlock-alert');
+  if (alertBox) {
+    alertBox.classList.add('hidden');
+    alertBox.textContent = '';
+  }
+
+  const keyBlob = input ? input.value.trim() : '';
+  if (!keyBlob) {
+    if (alertBox) {
+      alertBox.textContent = '❌ Please paste the RSA-OAEP encrypted share key blob received from the case owner.';
+      alertBox.classList.remove('hidden');
+    }
+    return;
+  }
+
+  const origText = btn.innerHTML;
+  btn.disabled = true;
+  btn.innerHTML = '🔐 Decrypting via RSA-OAEP...';
+
+  try {
+    const res = await apiFetch(`/api/shares/${encodeURIComponent(shareId)}/unlock`, {
+      method: 'POST',
+      body: JSON.stringify({ encrypted_share_key: keyBlob })
+    });
+    const data = await res.json();
+
+    if (res.ok && data.case) {
+      AppState.unlockedSharedCases[shareId] = data;
+      await loadOutgoingShares();
+    } else if (alertBox) {
+      alertBox.textContent = `❌ ${data.error || 'Unable to unlock shared case. Verify the encrypted share key.'}`;
+      alertBox.classList.remove('hidden');
+    }
+  } catch (err) {
+    if (alertBox) {
+      alertBox.textContent = '❌ Network error while unlocking shared case.';
+      alertBox.classList.remove('hidden');
+    }
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = origText;
+  }
+}
+
+// ============================================================================
+// 10. TAB NAVIGATION & UI BINDINGS
 // ============================================================================
 
 function switchTab(btnId, panelId) {
@@ -965,7 +1621,7 @@ function setupRawModalTabs() {
 }
 
 // ============================================================================
-// 10. INITIALIZATION
+// 11. INITIALIZATION
 // ============================================================================
 
 document.addEventListener('DOMContentLoaded', async () => {
@@ -975,6 +1631,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   // 2. Setup modal dialog light-dismiss fallbacks
   setupDialogLightDismiss(document.getElementById('vaultInspectorDialog'));
   setupDialogLightDismiss(document.getElementById('tamperResultDialog'));
+  setupDialogLightDismiss(document.getElementById('shareKeyModal'));
 
   // 3. UI interactions
   setupAuthTabs();
@@ -986,6 +1643,10 @@ document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('tabCasesBtn').addEventListener('click', () => switchTab('tabCasesBtn', 'tabCasesPanel'));
   document.getElementById('tabNewCaseBtn').addEventListener('click', () => switchTab('tabNewCaseBtn', 'tabNewCasePanel'));
   document.getElementById('tabBenchBtn').addEventListener('click', () => switchTab('tabBenchBtn', 'tabBenchPanel'));
+  document.getElementById('tabSharingBtn').addEventListener('click', () => {
+    switchTab('tabSharingBtn', 'tabSharingPanel');
+    loadSharingWorkspace();
+  });
 
   // 5. Auth form submissions
   document.getElementById('signInForm').addEventListener('submit', handleSignIn);
@@ -1010,6 +1671,73 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (btn) simulateTamperTest({ currentTarget: btn });
   });
 
-  // 10. Check initial session
+  // 10. Data Sharing (Assignment 2) bindings
+  const btnRefreshSharing = document.getElementById('btnRefreshSharing');
+  if (btnRefreshSharing) btnRefreshSharing.addEventListener('click', loadSharingWorkspace);
+
+  const targetCaseSelect = document.getElementById('shareTargetCaseSelect');
+  if (targetCaseSelect) targetCaseSelect.addEventListener('change', updateSelectedCaseOwnerMeta);
+
+  const shareReqForm = document.getElementById('shareRequestForm');
+  if (shareReqForm) shareReqForm.addEventListener('submit', handleShareRequestSubmit);
+
+  const copyMyFpHandler = async (triggerEl) => {
+    const fp = AppState.currentUser && AppState.currentUser.public_key_fingerprint;
+    if (!fp) return;
+    const ok = await copyTextToClipboard(fp);
+    if (ok && triggerEl) {
+      const orig = triggerEl.textContent;
+      triggerEl.textContent = '✅ Fingerprint Copied!';
+      setTimeout(() => { triggerEl.textContent = orig; }, 1800);
+    }
+  };
+  const btnCopyMyFp = document.getElementById('btnCopyMyFingerprint');
+  if (btnCopyMyFp) btnCopyMyFp.addEventListener('click', () => copyMyFpHandler(btnCopyMyFp));
+  const headerFpBadge = document.getElementById('headerRsaFingerprint');
+  if (headerFpBadge) headerFpBadge.addEventListener('click', () => copyMyFpHandler(headerFpBadge));
+
+  const btnCopyShareKey = document.getElementById('btnCopyShareKey');
+  if (btnCopyShareKey) {
+    btnCopyShareKey.addEventListener('click', async () => {
+      const blobEl = document.getElementById('approvedShareKeyBlob');
+      const statusEl = document.getElementById('copyShareKeyStatus');
+      if (!blobEl) return;
+      const ok = await copyTextToClipboard(blobEl.value);
+      if (statusEl) {
+        statusEl.textContent = ok
+          ? '✅ Encrypted share key copied to clipboard. Deliver it out-of-band now!'
+          : '⚠️ Could not access clipboard automatically—select and copy the text box above.';
+        statusEl.classList.remove('hidden');
+      }
+    });
+  }
+
+  const incomingContainer = document.getElementById('incomingSharesList');
+  if (incomingContainer) {
+    incomingContainer.addEventListener('click', (e) => {
+      const approveBtn = e.target.closest('.btn-approve-share');
+      if (approveBtn) {
+        handleApproveShare(approveBtn.getAttribute('data-share-id'), approveBtn);
+        return;
+      }
+      const revokeBtn = e.target.closest('.btn-revoke-share');
+      if (revokeBtn) {
+        handleRevokeShare(revokeBtn.getAttribute('data-share-id'), revokeBtn);
+      }
+    });
+  }
+
+  const outgoingContainer = document.getElementById('outgoingSharesList');
+  if (outgoingContainer) {
+    outgoingContainer.addEventListener('click', (e) => {
+      const unlockBtn = e.target.closest('.btn-unlock-share');
+      if (unlockBtn) {
+        const cardEl = unlockBtn.closest('[data-share-card]');
+        handleUnlockShare(unlockBtn.getAttribute('data-share-id'), cardEl, unlockBtn);
+      }
+    });
+  }
+
+  // 11. Check initial session
   await checkSession();
 });

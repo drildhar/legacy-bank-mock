@@ -23,7 +23,8 @@
         <span class="badge badge-reg" title="Indonesian Personal Data Protection Law compliance">UU PDP No. 27/2022 Compliant</span>
         <div id="userHeaderProfile" class="user-profile-widget hidden">
           <span class="user-greeting">Welcome, <strong id="headerUsername">Customer</strong></span>
-          <span class="badge badge-kek" id="kekStatusBadge" title="Customer DEKs unwrapped in RAM only">Argon2id KEK Active</span>
+          <span class="badge badge-kek" id="kekStatusBadge" title="Customer DEKs and RSA private key unwrapped in RAM only via PBKDF2-HMAC-SHA256">PBKDF2-HMAC-SHA256 KEK Active</span>
+          <span class="badge badge-rsa" id="headerRsaFingerprint" title="Your RSA-2048 SHA-256 Public Key Fingerprint (click to copy)">🔑 RSA: --</span>
           <button type="button" id="btnSignOut" class="btn btn-sm btn-outline">Sign Out</button>
         </div>
       </div>
@@ -37,8 +38,8 @@
       <p class="banner-text">
         <strong>Tri-Cipher Customer Vault:</strong> Coexistence of <strong>DES-CBC</strong> (hardware-locked legacy ATM Encrypting PIN Pads &amp; ISO 8583 ANSI X9.8 messages), 
         <strong>RC4-Stream</strong> (legacy bank e-Statement / TLS streams), and modern <strong>AES-256-CBC/GCM</strong>. 
-        Enforces a <strong>Zero-Plaintext-at-Rest</strong> trust boundary via customer-bound envelope encryption (Argon2id/PBKDF2 KEK &rarr; DEK Bundle in ephemeral RAM) 
-        and <code>Encrypt-then-MAC (HMAC-SHA256)</code> evidentiary integrity.
+        Enforces a <strong>Zero-Plaintext-at-Rest</strong> trust boundary via customer-bound envelope encryption (PBKDF2-HMAC-SHA256 KEK &rarr; DEK Bundle &amp; RSA-2048 Private Key in ephemeral RAM), 
+        <code>Encrypt-then-MAC (HMAC-SHA256)</code> evidentiary integrity, and <code>RSA-OAEP + AES-256-GCM</code> out-of-band case sharing.
       </p>
     </div>
   </aside>
@@ -124,7 +125,7 @@
 
               <div class="field">
                 <label for="signInPassword">Customer Master Password</label>
-                <span id="signInPasswordHint" class="hint">Your password derives the Argon2id/PBKDF2 Key Encryption Key (KEK)</span>
+                <span id="signInPasswordHint" class="hint">Your password derives the PBKDF2-HMAC-SHA256 Key Encryption Key (KEK)</span>
                 <div class="password-input-group">
                   <input 
                     type="password" 
@@ -258,6 +259,9 @@
           </button>
           <button type="button" role="tab" id="tabBenchBtn" aria-selected="false" aria-controls="tabBenchPanel" class="portal-tab-btn">
             <span class="tab-icon">📊</span> Empirical Cipher Benchmark &amp; Scenario Analysis
+          </button>
+          <button type="button" role="tab" id="tabSharingBtn" aria-selected="false" aria-controls="tabSharingPanel" class="portal-tab-btn">
+            <span class="tab-icon">🤝</span> Data Sharing (Key Exchange)
           </button>
         </div>
       </nav>
@@ -1157,6 +1161,137 @@
 
       </div>
 
+      <!-- ======================================================== -->
+      <!-- TAB 4: DATA SHARING (SECURE RSA-OAEP KEY EXCHANGE)       -->
+      <!-- ======================================================== -->
+      <div id="tabSharingPanel" role="tabpanel" aria-labelledby="tabSharingBtn" class="portal-tab-panel hidden">
+
+        <!-- User Identity & RSA-2048 Fingerprint Bar -->
+        <div class="sharing-identity-card">
+          <div class="sharing-identity-info">
+            <div class="sharing-identity-header">
+              <span class="badge badge-info">RSA-2048 + RSA-OAEP (SHA-256) + AES-256-GCM</span>
+              <h3>Secure Out-of-Band Case Sharing &amp; Key Exchange</h3>
+            </div>
+            <p class="sharing-identity-desc">
+              Share dispute dossiers without ever storing plaintext keys or auto-transmitting keys through the database.
+              Verify your peer's <strong>RSA-2048 Public Key Fingerprint</strong> out-of-band before approving or unlocking.
+            </p>
+            <div class="my-fingerprint-box">
+              <span class="fp-label">Your RSA-2048 Public Key Fingerprint (SHA-256):</span>
+              <code id="sharingMyFingerprint" class="fp-code">Loading...</code>
+              <button type="button" id="btnCopyMyFingerprint" class="btn btn-sm btn-secondary">📋 Copy Fingerprint</button>
+            </div>
+          </div>
+          <div class="sharing-identity-actions">
+            <button type="button" id="btnRefreshSharing" class="btn btn-primary btn-sm">
+              🔄 Refresh Directory &amp; Requests
+            </button>
+          </div>
+        </div>
+
+        <!-- SECTION A: Request Access to Another User's Case -->
+        <div class="sharing-section-card">
+          <div class="sharing-section-header">
+            <div>
+              <span class="metric-category">STEP 1 &bull; REQUEST ACCESS</span>
+              <h4>A. Request Access to Another User's Dispute Case</h4>
+            </div>
+            <span id="directoryCountBadge" class="badge badge-info">0 Shareable Cases</span>
+          </div>
+          <p class="sharing-section-desc">
+            Only <strong>Tier 0 non-private routing metadata</strong> (case reference, ATM terminal ID, and owner identity) is visible in the directory.
+          </p>
+
+          <form id="shareRequestForm" novalidate class="share-request-form">
+            <div class="form-grid-2">
+              <div class="field">
+                <label for="shareTargetCaseSelect">Select Target Case (Other Registered Customers)</label>
+                <span id="shareTargetCaseHint" class="hint">Choose a case reference and verify the owner's RSA fingerprint below</span>
+                <select id="shareTargetCaseSelect" name="case_id" required aria-describedby="shareTargetCaseHint">
+                  <option value="">-- Loading shareable cases directory... --</option>
+                </select>
+                <div id="shareTargetCaseError" class="error-msg" role="alert">
+                  <span aria-hidden="true">❌</span> Please select a case from the directory.
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="shareRequestReason">Justification / Audit Reason</label>
+                <span id="shareRequestReasonHint" class="hint">State why you need temporary access to this ATM dispute dossier</span>
+                <input
+                  type="text"
+                  id="shareRequestReason"
+                  name="reason"
+                  required
+                  minlength="4"
+                  aria-describedby="shareRequestReasonHint"
+                  placeholder="e.g. Joint fraud investigation &amp; OJK audit verification"
+                >
+                <div id="shareRequestReasonError" class="error-msg" role="alert">
+                  <span aria-hidden="true">❌</span> Please provide a brief reason for your access request.
+                </div>
+              </div>
+            </div>
+
+            <div id="selectedCaseOwnerMeta" class="owner-fp-preview hidden">
+              <strong>Selected Case Owner:</strong> <span id="selectedOwnerName">--</span> &bull;
+              <strong>Owner RSA Fingerprint:</strong> <code id="selectedOwnerFp" class="fp-code-inline">--</code>
+            </div>
+
+            <div id="shareRequestAlert" class="alert-box hidden" role="alert"></div>
+
+            <div class="share-form-actions">
+              <button type="submit" id="btnSubmitShareRequest" class="btn btn-primary">
+                📨 Request Access
+              </button>
+            </div>
+          </form>
+        </div>
+
+        <!-- SECTION B: Incoming Share Requests (As Owner) -->
+        <div class="sharing-section-card">
+          <div class="sharing-section-header">
+            <div>
+              <span class="metric-category">STEP 2 &bull; OWNER APPROVAL &amp; KEY WRAPPING</span>
+              <h4>B. Incoming Share Requests (As Owner)</h4>
+            </div>
+            <span id="incomingSharesBadge" class="badge badge-info">0 Requests</span>
+          </div>
+          <p class="sharing-section-desc">
+            Verify the requester's <strong>RSA-2048 Public Key Fingerprint</strong> before approving. Approving generates a fresh
+            256-bit <code>AES-256-GCM</code> snapshot key encrypted specifically for that requester's public key.
+          </p>
+          <div id="incomingSharesAlert" class="alert-box alert-error hidden" role="alert"></div>
+          <div id="incomingSharesList" class="shares-list">
+            <div class="empty-placeholder">
+              <p>No incoming share requests for your dispute cases yet.</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- SECTION C: Shared With Me (As Requester) -->
+        <div class="sharing-section-card">
+          <div class="sharing-section-header">
+            <div>
+              <span class="metric-category">STEP 3 &bull; OUT-OF-BAND UNLOCK &amp; VERIFIED VIEWING</span>
+              <h4>C. Shared With Me (As Requester)</h4>
+            </div>
+            <span id="outgoingSharesBadge" class="badge badge-info">0 Requests</span>
+          </div>
+          <p class="sharing-section-desc">
+            Once the case owner approves your request and sends you the <strong>RSA-OAEP Encrypted Share Key</strong> out-of-band
+            (WhatsApp or Email), paste it below to decrypt the case and download SHA-256-verified evidence using your RSA private key in RAM.
+          </p>
+          <div id="outgoingSharesList" class="shares-list">
+            <div class="empty-placeholder">
+              <p>You have not requested access to any dispute cases yet.</p>
+            </div>
+          </div>
+        </div>
+
+      </div>
+
     </section>
 
   </main>
@@ -1260,6 +1395,67 @@
       <div class="dialog-footer">
         <button type="button" class="btn btn-primary" onclick="document.getElementById('tamperResultDialog').close()">
           Understood &amp; Close
+        </button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Modal 3: One-Time RSA-OAEP Encrypted Share Key Delivery Dialog -->
+  <dialog id="shareKeyModal" closedby="any" aria-labelledby="shareKeyModalTitle">
+    <div class="dialog-content">
+      <div class="dialog-header header-success">
+        <h3 id="shareKeyModalTitle">🔑 RSA-OAEP Encrypted Share Key Generated</h3>
+        <button type="button" class="dialog-close-btn" onclick="document.getElementById('shareKeyModal').close()" aria-label="Close dialog">✕</button>
+      </div>
+      <div class="dialog-body">
+        <div class="share-key-warning-box" role="alert">
+          <div class="warning-icon">⚠️</div>
+          <div>
+            <strong>Shown Only Once — Out-of-Band Delivery Required</strong>
+            <p>
+              This RSA-OAEP encrypted share key blob is <strong>never stored for the requester</strong> and is
+              <strong>never transmitted inside this application</strong>. Copy it now and deliver it to the requester via WhatsApp, Email, or another out-of-band channel.
+            </p>
+          </div>
+        </div>
+
+        <div class="tamper-details-list">
+          <div class="tamper-detail-row">
+            <span>Case Reference:</span>
+            <strong id="modalShareCaseRef">--</strong>
+          </div>
+          <div class="tamper-detail-row">
+            <span>Recipient Username:</span>
+            <strong id="modalShareRecipient">--</strong>
+          </div>
+          <div class="tamper-detail-row">
+            <span>Recipient RSA-2048 Fingerprint:</span>
+            <code id="modalShareRecipientFp" class="fp-code-inline">--</code>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="approvedShareKeyBlob">RSA-OAEP (SHA-256) Encrypted Share Key (Base64)</label>
+          <span class="hint">Only the recipient's RSA-2048 private key can decrypt this 256-bit AES-GCM snapshot key</span>
+          <textarea id="approvedShareKeyBlob" class="share-key-textarea" rows="5" readonly></textarea>
+        </div>
+
+        <div class="share-delivery-actions">
+          <button type="button" id="btnCopyShareKey" class="btn btn-primary">
+            📋 Copy to Clipboard
+          </button>
+          <a id="btnDeliverWhatsApp" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-whatsapp">
+            💬 Send via WhatsApp
+          </a>
+          <a id="btnDeliverEmail" href="#" class="btn btn-email">
+            ✉️ Send via Email
+          </a>
+        </div>
+        <div id="copyShareKeyStatus" class="copy-status-msg hidden" role="status"></div>
+      </div>
+      <div class="dialog-footer">
+        <button type="button" class="btn btn-secondary" onclick="document.getElementById('shareKeyModal').close()">
+          I Have Copied / Delivered the Key — Close
         </button>
       </div>
     </div>
