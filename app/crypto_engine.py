@@ -781,6 +781,30 @@ def get_public_key_fingerprint(public_key_pem: str) -> str:
     return ":".join(hex_digest[i : i + 2] for i in range(0, len(hex_digest), 2))
 
 
+def wrap_private_key_with_kek(
+    private_key_pem: str,
+    kek: bytes,
+) -> str:
+    """
+    Encrypts (wraps) a user's RSA PEM private key directly using an already-derived
+    32-byte KEK and AES-256-GCM. Produces the exact JSON envelope unwrapped by
+    `unwrap_private_key`.
+    """
+    k_bytes = _coerce_bytes(kek)
+    if len(k_bytes) != 32:
+        raise ValueError("KEK must be exactly 32 bytes (256 bits)")
+    nonce = os.urandom(12)  # 96-bit standard GCM nonce
+    cipher = AES.new(k_bytes, AES.MODE_GCM, nonce=nonce)
+
+    ciphertext, tag = cipher.encrypt_and_digest(private_key_pem.encode("utf-8"))
+    wrapped = {
+        "nonce_b64": base64.b64encode(nonce).decode("ascii"),
+        "ciphertext_b64": base64.b64encode(ciphertext).decode("ascii"),
+        "tag_b64": base64.b64encode(tag).decode("ascii"),
+    }
+    return json.dumps(wrapped)
+
+
 def wrap_private_key(
     private_key_pem: str,
     password: str,
@@ -800,16 +824,7 @@ def wrap_private_key(
         JSON string containing nonce_b64, ciphertext_b64, and tag_b64.
     """
     kek = derive_kek(password, kdf_salt)
-    nonce = os.urandom(12)  # 96-bit standard GCM nonce
-    cipher = AES.new(kek, AES.MODE_GCM, nonce=nonce)
-
-    ciphertext, tag = cipher.encrypt_and_digest(private_key_pem.encode("utf-8"))
-    wrapped = {
-        "nonce_b64": base64.b64encode(nonce).decode("ascii"),
-        "ciphertext_b64": base64.b64encode(ciphertext).decode("ascii"),
-        "tag_b64": base64.b64encode(tag).decode("ascii"),
-    }
-    return json.dumps(wrapped)
+    return wrap_private_key_with_kek(private_key_pem, kek)
 
 
 def unwrap_private_key(

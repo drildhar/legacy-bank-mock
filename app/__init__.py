@@ -7,6 +7,7 @@ from .crypto_engine import (
     get_public_key_fingerprint, hash_password, rsa_decrypt_share_key,
     rsa_encrypt_share_key, simulate_random_access_seek, unwrap_dek_bundle,
     unwrap_private_key, verify_password, wrap_dek_bundle, wrap_private_key,
+    wrap_private_key_with_kek,
 )
 
 __all__ = [name for name in globals() if not name.startswith("_")]

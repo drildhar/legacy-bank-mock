@@ -62,17 +62,21 @@ from app.database import (
     get_share_requests_by_requester,
     get_shared_vault_path,
     get_user_by_email,
+    get_user_by_id,
+    get_user_by_public_key_fingerprint,
     get_user_by_username,
     get_vault_path,
     init_db,
     revoke_share_request,
     save_benchmark_run,
+    update_attachment_signature,
     update_user_rsa_keys,
 )
 from app.crypto_engine import (
     decrypt_bytes_single,
     decrypt_field_tri,
     decrypt_shared_bytes,
+    derive_kek,
     encrypt_aes_gcm,
     encrypt_bytes_tri,
     encrypt_field_tri,
@@ -89,6 +93,7 @@ from app.crypto_engine import (
     verify_password,
     wrap_dek_bundle,
     wrap_private_key,
+    wrap_private_key_with_kek,
 )
 from app.benchmark import run_full_benchmark_suite
 
@@ -502,12 +507,14 @@ def create_app() -> Flask:
         )
 
         # Establish RAM-only key session
+        session_kek = derive_kek(password, wrapped["kdf_salt_hex"])
         session_token = str(uuid.uuid4())
         ACTIVE_KEY_SESSIONS[session_token] = {
             "user_id": created_user["id"],
             "username": created_user["username"],
             "email": created_user["email"],
             "full_name": full_name,
+            "kek": session_kek,
             "dek_bundle": dek_bundle,
             "public_key_pem": public_key_pem,
             "public_key_fingerprint": public_key_fingerprint,
@@ -523,6 +530,7 @@ def create_app() -> Flask:
                 "email": created_user["email"],
                 "full_name": full_name,
                 "public_key_fingerprint": public_key_fingerprint,
+                "has_keypair": True,
             },
             "token": session_token
         }), 201
@@ -555,12 +563,14 @@ def create_app() -> Flask:
         except ValueError:
             return jsonify({"error": "Key unwrapping failed. Corrupted key bundle."}), 500
 
+        session_kek = derive_kek(password, user["kdf_salt"])
         session_token = str(uuid.uuid4())
         ACTIVE_KEY_SESSIONS[session_token] = {
             "user_id": user["id"],
             "username": user["username"],
             "email": user["email"],
             "full_name": user["username"],
+            "kek": session_kek,
             "dek_bundle": dek_bundle,
             "public_key_pem": public_key_pem,
             "public_key_fingerprint": public_key_fingerprint,
@@ -575,6 +585,7 @@ def create_app() -> Flask:
                 "username": user["username"],
                 "email": user["email"],
                 "public_key_fingerprint": public_key_fingerprint,
+                "has_keypair": bool(public_key_fingerprint and private_key_pem),
             },
             "token": session_token
         }), 200
@@ -592,20 +603,77 @@ def create_app() -> Flask:
     @app.route("/api/auth/me", methods=["GET"])
     @app.route("/api/me", methods=["GET"])
     def api_me():
-        """Returns the current customer's authentication status."""
+        """Returns the current customer's authentication status and RSA keypair state."""
         sess = get_current_session()
         if not sess:
             return jsonify({"authenticated": False}), 200
+        has_keypair = bool(sess.get("public_key_fingerprint") and sess.get("private_key_pem"))
         return jsonify({
             "authenticated": True,
+            "has_keypair": has_keypair,
             "user": {
                 "id": sess["user_id"],
                 "username": sess["username"],
                 "email": sess["email"],
                 "full_name": sess.get("full_name", sess["username"]),
                 "public_key_fingerprint": sess.get("public_key_fingerprint"),
+                "has_keypair": has_keypair,
             }
         }), 200
+
+    @app.route("/api/auth/keys/generate", methods=["POST"])
+    @login_required
+    def api_generate_user_keypair():
+        """
+        Explicitly generates an RSA-2048 keypair for the authenticated user if they
+        do not have one yet, wraps the private key with their session KEK, persists
+        it in SQLite, and loads it into ACTIVE_KEY_SESSIONS.
+        If a keypair already exists, returns 200 with already_exists=True (safe/idempotent).
+        """
+        sess = get_current_session()
+        user_id = sess["user_id"]
+        user = get_user_by_id(user_id)
+        if not user:
+            return jsonify({"error": "Authenticated user record not found"}), 404
+
+        if user.get("public_key_pem") and user.get("public_key_fingerprint") and user.get("wrapped_private_key"):
+            sess["public_key_pem"] = user["public_key_pem"]
+            sess["public_key_fingerprint"] = user["public_key_fingerprint"]
+            return jsonify({
+                "already_exists": True,
+                "generated": False,
+                "has_keypair": True,
+                "public_key_fingerprint": user["public_key_fingerprint"],
+                "message": "RSA-2048 keypair already exists for this account.",
+            }), 200
+
+        kek = sess.get("kek")
+        if not kek:
+            data = request.get_json(silent=True) or {}
+            password = data.get("password") or ""
+            if not password:
+                return jsonify({"error": "Session KEK unavailable. Please sign in again or provide password."}), 400
+            if not verify_password(password, user["auth_salt"], user["password_hash"]):
+                return jsonify({"error": "Invalid password"}), 401
+            kek = derive_kek(password, user["kdf_salt"])
+            sess["kek"] = kek
+
+        public_key_pem, private_key_pem = generate_rsa_keypair(bits=2048)
+        public_key_fingerprint = get_public_key_fingerprint(public_key_pem)
+        wrapped_private_key = wrap_private_key_with_kek(private_key_pem, kek)
+
+        update_user_rsa_keys(user_id, public_key_pem, public_key_fingerprint, wrapped_private_key)
+        sess["public_key_pem"] = public_key_pem
+        sess["public_key_fingerprint"] = public_key_fingerprint
+        sess["private_key_pem"] = private_key_pem
+
+        return jsonify({
+            "generated": True,
+            "already_exists": False,
+            "has_keypair": True,
+            "public_key_fingerprint": public_key_fingerprint,
+            "message": "RSA-2048 keypair generated, wrapped with your KEK, and loaded into session.",
+        }), 201
 
     # -----------------------------------------------------------------
     # Dispute Cases API Routes
@@ -827,12 +895,14 @@ def create_app() -> Flask:
                 dek_bundle = unwrap_dek_bundle(demo_user["wrapped_dek_bundle"], demo_pwd, demo_user["kdf_salt"])
                 public_key_pem, public_key_fingerprint, private_key_pem = _ensure_user_rsa_keys(demo_user, demo_pwd)
 
+            session_kek = derive_kek(demo_pwd, demo_user["kdf_salt"])
             session_token = str(uuid.uuid4())
             sess = {
                 "user_id": demo_user["id"],
                 "username": demo_user["username"],
                 "email": demo_user["email"],
                 "full_name": "Budi Santoso",
+                "kek": session_kek,
                 "dek_bundle": dek_bundle,
                 "public_key_pem": public_key_pem,
                 "public_key_fingerprint": public_key_fingerprint,
@@ -1045,7 +1115,12 @@ def create_app() -> Flask:
                     "id": a["id"],
                     "filename": dec_fname,
                     "size_bytes": a["plaintext_size"],
-                    "size": a["plaintext_size"]
+                    "size": a["plaintext_size"],
+                    "is_signed": bool(a.get("is_signed", 0)),
+                    "signed_by_user_id": a.get("signed_by_user_id"),
+                    "signature_fingerprint": a.get("signature_fingerprint"),
+                    "signed_at": a.get("signed_at"),
+                    "signature_reason": a.get("signature_reason"),
                 }
 
             decrypted_cases.append({
@@ -1134,6 +1209,11 @@ def create_app() -> Flask:
                 "size_bytes": a["plaintext_size"],
                 "size": a["plaintext_size"],
                 "sha256": a["plaintext_sha256"],
+                "is_signed": bool(a.get("is_signed", 0)),
+                "signed_by_user_id": a.get("signed_by_user_id"),
+                "signature_fingerprint": a.get("signature_fingerprint"),
+                "signed_at": a.get("signed_at"),
+                "signature_reason": a.get("signature_reason"),
                 "aes_meta": aes_meta,
                 "des_meta": des_meta,
                 "rc4_meta": rc4_meta,

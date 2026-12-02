@@ -63,6 +63,25 @@ def _migrate_users_table(conn: sqlite3.Connection) -> None:
             conn.execute(f"ALTER TABLE users ADD COLUMN {col_name} {col_type};")
 
 
+def _migrate_attachments_table(conn: sqlite3.Connection) -> None:
+    """
+    Safely migrate an existing case_attachments table to include Assignment 3
+    PDF digital signature metadata columns without losing existing data.
+    """
+    cur = conn.execute("PRAGMA table_info(case_attachments);")
+    existing_cols = {row["name"] for row in cur.fetchall()}
+    required_cols = (
+        ("is_signed", "INTEGER NOT NULL DEFAULT 0"),
+        ("signed_by_user_id", "TEXT"),
+        ("signature_fingerprint", "TEXT"),
+        ("signed_at", "TEXT"),
+        ("signature_reason", "TEXT"),
+    )
+    for col_name, col_def in required_cols:
+        if col_name not in existing_cols:
+            conn.execute(f"ALTER TABLE case_attachments ADD COLUMN {col_name} {col_def};")
+
+
 def init_db() -> None:
     """
     Initialize SQLite database schema according to ADR-002 Data Classification
@@ -141,12 +160,20 @@ def init_db() -> None:
                 aes_meta_json TEXT NOT NULL,
                 des_meta_json TEXT NOT NULL,
                 rc4_meta_json TEXT NOT NULL,
+                is_signed INTEGER NOT NULL DEFAULT 0,
+                signed_by_user_id TEXT,
+                signature_fingerprint TEXT,
+                signed_at TEXT,
+                signature_reason TEXT,
                 created_at TEXT NOT NULL,
 
                 FOREIGN KEY (case_id) REFERENCES dispute_cases(id) ON DELETE CASCADE,
                 FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
             );
             """)
+
+            # Safe migration for existing databases missing Assignment 3 signature metadata columns
+            _migrate_attachments_table(conn)
 
             conn.execute("""
             CREATE INDEX IF NOT EXISTS idx_attachments_case_id ON case_attachments(case_id);
@@ -327,6 +354,30 @@ def get_all_users_public() -> List[Dict[str, Any]]:
         conn.close()
 
 
+def get_user_by_public_key_fingerprint(fingerprint: str) -> Optional[Dict[str, Any]]:
+    """
+    Look up a registered Bank Nusantara user by their RSA-2048 SHA-256 public key
+    fingerprint (case-insensitive). Returns public identity fields only.
+    """
+    if not fingerprint:
+        return None
+    fp_clean = fingerprint.strip()
+    conn = get_db_connection()
+    try:
+        cur = conn.execute(
+            """
+            SELECT id, username, email, public_key_pem, public_key_fingerprint, created_at
+            FROM users
+            WHERE public_key_fingerprint = ? COLLATE NOCASE
+            """,
+            (fp_clean,)
+        )
+        row = cur.fetchone()
+        return dict(row) if row else None
+    finally:
+        conn.close()
+
+
 def get_user_by_username(username: str) -> Optional[Dict[str, Any]]:
     """Fetch user by username."""
     conn = get_db_connection()
@@ -497,6 +548,122 @@ def get_attachment_by_id(attachment_id: str, user_id: Optional[str] = None) -> O
             cur = conn.execute("SELECT * FROM case_attachments WHERE id = ?", (attachment_id,))
         row = cur.fetchone()
         return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def update_attachment_signature(
+    attachment_id: str,
+    signed_by_user_id: str,
+    signature_fingerprint: str,
+    signed_at: str,
+    signature_reason: str,
+    plaintext_size: int,
+    plaintext_sha256: str,
+    aes_iv: Optional[str] = None,
+    aes_mac: Optional[str] = None,
+    aes_size: Optional[int] = None,
+    des_iv: Optional[str] = None,
+    des_mac: Optional[str] = None,
+    des_size: Optional[int] = None,
+    rc4_nonce: Optional[str] = None,
+    rc4_mac: Optional[str] = None,
+    rc4_size: Optional[int] = None,
+    aes_meta_json: Optional[str] = None,
+    des_meta_json: Optional[str] = None,
+    rc4_meta_json: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Atomically update a `case_attachments` row with digital signature metadata and
+    re-encrypted tri-cipher vault metadata after signing a PDF attachment.
+
+    Accepts either explicit per-cipher IV/MAC/size arguments (constructing standard
+    `*_meta_json` dictionaries compatible with `decrypt_bytes_single`) or pre-built
+    `aes_meta_json` / `des_meta_json` / `rc4_meta_json` JSON strings.
+    """
+    if aes_meta_json is None:
+        aes_ct_size = int(aes_size or 0)
+        aes_meta_json = json.dumps({
+            "cipher": "AES-256-CBC",
+            "iv_b64": aes_iv,
+            "hmac_b64": aes_mac,
+            "plaintext_size": plaintext_size,
+            "ciphertext_size": aes_ct_size,
+            "iv_size": 16,
+            "mac_size": 32,
+            "block_plus_iv_size": aes_ct_size + 16,
+            "total_protected_size": aes_ct_size + 16 + 32,
+            "padding_bytes": max(0, aes_ct_size - plaintext_size),
+            "file_path": f"storage/vault/aes/{attachment_id}.enc",
+        })
+
+    if des_meta_json is None:
+        des_ct_size = int(des_size or 0)
+        des_meta_json = json.dumps({
+            "cipher": "DES-CBC",
+            "iv_b64": des_iv,
+            "hmac_b64": des_mac,
+            "plaintext_size": plaintext_size,
+            "ciphertext_size": des_ct_size,
+            "iv_size": 8,
+            "mac_size": 32,
+            "block_plus_iv_size": des_ct_size + 8,
+            "total_protected_size": des_ct_size + 8 + 32,
+            "padding_bytes": max(0, des_ct_size - plaintext_size),
+            "file_path": f"storage/vault/des/{attachment_id}.enc",
+        })
+
+    if rc4_meta_json is None:
+        rc4_ct_size = int(rc4_size or 0)
+        rc4_meta_json = json.dumps({
+            "cipher": "RC4-Stream",
+            "iv_b64": rc4_nonce,
+            "hmac_b64": rc4_mac,
+            "plaintext_size": plaintext_size,
+            "ciphertext_size": rc4_ct_size,
+            "iv_size": 16,
+            "mac_size": 32,
+            "block_plus_iv_size": rc4_ct_size + 16,
+            "total_protected_size": rc4_ct_size + 16 + 32,
+            "padding_bytes": 0,
+            "file_path": f"storage/vault/rc4/{attachment_id}.enc",
+        })
+
+    conn = get_db_connection()
+    try:
+        with conn:
+            cur = conn.execute(
+                """
+                UPDATE case_attachments
+                SET is_signed = 1,
+                    signed_by_user_id = ?,
+                    signature_fingerprint = ?,
+                    signed_at = ?,
+                    signature_reason = ?,
+                    plaintext_size = ?,
+                    plaintext_sha256 = ?,
+                    aes_meta_json = ?,
+                    des_meta_json = ?,
+                    rc4_meta_json = ?
+                WHERE id = ?
+                """,
+                (
+                    signed_by_user_id,
+                    signature_fingerprint,
+                    signed_at,
+                    signature_reason,
+                    plaintext_size,
+                    plaintext_sha256,
+                    aes_meta_json,
+                    des_meta_json,
+                    rc4_meta_json,
+                    attachment_id,
+                )
+            )
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute("SELECT * FROM case_attachments WHERE id = ?", (attachment_id,)).fetchone()
+            return dict(row) if row else None
     finally:
         conn.close()
 
