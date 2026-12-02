@@ -79,6 +79,10 @@
           <i data-lucide="share-2" class="icon"></i>
           <span>Data Sharing (Key Exchange)</span>
         </button>
+        <button type="button" role="tab" id="tabVerifyBtn" aria-selected="false" aria-controls="tabVerifyPanel" class="portal-tab-btn">
+          <i data-lucide="file-check-2" class="icon"></i>
+          <span>Verify Signature</span>
+        </button>
       </div>
     </nav>
   </header>
@@ -454,6 +458,19 @@
                       <span class="file-name" id="nameIdScan">ktp_card_scan.jpg</span>
                       <span class="file-size" id="sizeIdScan">~520 KB</span>
                     </div>
+                    <div id="sigBoxIdScan" class="attachment-sig-box hidden">
+                      <div id="sigStatusIdScan" class="sig-status-area"></div>
+                      <div class="attachment-sig-actions">
+                        <button type="button" id="btnSignIdScan" class="btn btn-sm btn-secondary btn-sign-pdf" data-category="id_scan">
+                          <i data-lucide="pen-tool" class="icon icon-sm"></i>
+                          Sign PDF
+                        </button>
+                        <button type="button" id="btnVerifyIdScan" class="btn btn-sm btn-secondary btn-verify-vault-pdf" data-category="id_scan">
+                          <i data-lucide="file-check-2" class="icon icon-sm"></i>
+                          Verify Signature
+                        </button>
+                      </div>
+                    </div>
                     <div class="attachment-actions">
                       <a id="btnDownloadIdScan" href="#" class="btn btn-sm btn-primary" download>
                         <i data-lucide="download" class="icon icon-sm"></i>
@@ -485,6 +502,19 @@
                     <div class="attachment-meta">
                       <span class="file-name" id="nameOfficeDocFooter">bank_dispute_statement.pdf</span>
                       <span class="file-size" id="sizeOfficeDocFooter">~1.8 MB</span>
+                    </div>
+                    <div id="sigBoxOfficeDoc" class="attachment-sig-box hidden">
+                      <div id="sigStatusOfficeDoc" class="sig-status-area"></div>
+                      <div class="attachment-sig-actions">
+                        <button type="button" id="btnSignOfficeDoc" class="btn btn-sm btn-secondary btn-sign-pdf" data-category="office_doc">
+                          <i data-lucide="pen-tool" class="icon icon-sm"></i>
+                          Sign PDF
+                        </button>
+                        <button type="button" id="btnVerifyOfficeDoc" class="btn btn-sm btn-secondary btn-verify-vault-pdf" data-category="office_doc">
+                          <i data-lucide="file-check-2" class="icon icon-sm"></i>
+                          Verify Signature
+                        </button>
+                      </div>
                     </div>
                     <div class="attachment-actions">
                       <a id="btnDownloadOfficeDoc" href="#" class="btn btn-sm btn-primary" download>
@@ -1284,6 +1314,122 @@
         </div>
       </div>
 
+      <!-- ======================================================== -->
+      <!-- TAB 5: VERIFY SIGNATURE & RSA-2048 SIGNING IDENTITY      -->
+      <!-- ======================================================== -->
+      <div id="tabVerifyPanel" role="tabpanel" aria-labelledby="tabVerifyBtn" class="portal-tab-panel hidden">
+
+        <!-- Panel A: Signing Keypair Status & Generator -->
+        <div class="surface-panel verify-section" id="verifyKeypairPanel">
+          <div class="panel-header-compact">
+            <div>
+              <span class="tier-kicker">Panel A &middot; Digital Signing Identity</span>
+              <h4>RSA-2048 Keypair Status &amp; Generator</h4>
+            </div>
+            <span id="verifyKeypairStatusBadge" class="status-pill status-pill-approved">
+              <span class="status-dot dot-green" aria-hidden="true"></span>
+              RSA-2048 Keypair Active
+            </span>
+          </div>
+          <p class="section-desc">
+            Your RSA-2048 private key is wrapped at rest under your PBKDF2-HMAC-SHA256 KEK and unwrapped strictly in RAM to sign ISO 32000-1 PDF affidavits (<code>adbe.pkcs7.detached</code> / <code>RSASSA-PKCS1-v1_5 SHA-256</code>).
+          </p>
+
+          <div class="keypair-status-card">
+            <div class="keypair-identity-info">
+              <div class="keypair-meta-row">
+                <span class="fp-label">Account Identity</span>
+                <strong id="verifyAccountIdentity">--</strong>
+              </div>
+              <div class="my-fingerprint-row">
+                <span class="fp-label">RSA-2048 SHA-256 Fingerprint</span>
+                <code id="verifyMyFingerprint" class="fp-code">Not generated yet</code>
+              </div>
+            </div>
+            <div class="keypair-actions">
+              <button type="button" id="btnCopyVerifyFingerprint" class="btn btn-sm btn-secondary">
+                <i data-lucide="copy" class="icon icon-sm"></i>
+                Copy Fingerprint
+              </button>
+              <button type="button" id="btnGenerateKeypair" class="btn btn-sm btn-primary hidden">
+                <i data-lucide="key-round" class="icon icon-sm"></i>
+                Generate RSA-2048 Keypair
+              </button>
+            </div>
+          </div>
+
+          <div id="missingKeypairBanner" class="keypair-warning-banner hidden" role="alert">
+            <div class="warning-icon-wrap" aria-hidden="true">
+              <i data-lucide="alert-triangle" class="icon icon-md"></i>
+            </div>
+            <div class="keypair-warning-body">
+              <strong>No RSA-2048 Signing Keypair Found</strong>
+              <p>
+                Your account does not currently have an RSA-2048 keypair provisioned. Click <strong>Generate RSA-2048 Keypair</strong> above to create, wrap, and activate your signing identity immediately.
+              </p>
+            </div>
+          </div>
+
+          <div id="keypairGenAlert" class="alert-box hidden" role="status"></div>
+        </div>
+
+        <!-- Panel B: Standalone External PDF Signature Verifier -->
+        <div class="surface-panel verify-section" id="standaloneVerifierPanel">
+          <div class="panel-header-compact">
+            <div>
+              <span class="tier-kicker">Panel B &middot; Independent Cryptographic Audit</span>
+              <h4>Standalone PDF Digital Signature Verifier</h4>
+            </div>
+            <span class="status-chip status-chip-neutral">ISO 32000-1 &middot; CMS/PKCS#7 &middot; SHA-256</span>
+          </div>
+          <p class="section-desc">
+            Upload any PDF document (downloaded from Bank Nusantara or an external source) to independently verify its <code>/ByteRange</code> digest, embedded X.509 certificate, RSA signature, and Bank Nusantara signer registry status.
+          </p>
+
+          <form id="verifyUploadForm" novalidate enctype="multipart/form-data">
+            <label for="verifyPdfFileInput" id="verifyDropzone" class="pdf-upload-dropzone">
+              <div class="dropzone-icon-wrap" aria-hidden="true">
+                <i data-lucide="file-up" class="icon icon-lg"></i>
+              </div>
+              <div class="dropzone-copy">
+                <strong>Choose a PDF file or drag and drop it here</strong>
+                <span>Accepts standard <code>.pdf</code> files (signed or unsigned) for live cryptographic verification</span>
+              </div>
+              <input
+                type="file"
+                id="verifyPdfFileInput"
+                name="file"
+                accept=".pdf,application/pdf"
+                class="sr-only"
+              >
+            </label>
+
+            <div id="verifySelectedFileRow" class="selected-file-bar hidden">
+              <div class="selected-file-meta">
+                <i data-lucide="file-text" class="icon icon-sm"></i>
+                <strong id="verifySelectedFileName">document.pdf</strong>
+                <span id="verifySelectedFileSize" class="file-size-mono">0 KB</span>
+              </div>
+              <button type="button" id="btnClearVerifyFile" class="btn btn-sm btn-secondary">
+                <i data-lucide="x" class="icon icon-sm"></i>
+                Clear
+              </button>
+            </div>
+
+            <div id="verifyUploadAlert" class="alert-box alert-error hidden" role="alert"></div>
+
+            <div class="verify-upload-actions">
+              <button type="submit" id="btnRunVerifyUpload" class="btn btn-primary">
+                <i data-lucide="file-check-2" class="icon icon-sm"></i>
+                Verify PDF Signature
+              </button>
+            </div>
+          </form>
+
+          <div id="standaloneVerifyReport" class="verify-report-slot hidden" aria-live="polite"></div>
+        </div>
+      </div>
+
     </section>
   </main>
 
@@ -1504,6 +1650,93 @@
       <div class="dialog-footer">
         <button type="button" class="btn btn-secondary btn-sm" onclick="document.getElementById('shareKeyModal').close()">
           Done — Close
+        </button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Modal 4: Sign PDF Attachment with RSA-2048 -->
+  <dialog id="signPdfModal" closedby="any" aria-labelledby="signPdfModalTitle">
+    <div class="dialog-content">
+      <div class="dialog-header">
+        <h3 id="signPdfModalTitle">
+          <i data-lucide="pen-tool" class="icon icon-md"></i>
+          Digitally Sign PDF Document (RSA-2048)
+        </h3>
+        <button type="button" class="dialog-close-btn" onclick="document.getElementById('signPdfModal').close()" aria-label="Close dialog">
+          <i data-lucide="x" class="icon"></i>
+        </button>
+      </div>
+      <div class="dialog-body">
+        <p class="dialog-desc">
+          Embeds an ISO 32000-1 detached CMS/PKCS#7 RSA-2048/SHA-256 signature into the PDF via incremental update, then re-encrypts the signed document across your AES-256-CBC, DES-CBC, and RC4 vaults.
+        </p>
+
+        <div class="tamper-details-list">
+          <div class="tamper-detail-row">
+            <span>Target PDF Document</span>
+            <strong id="signPdfTargetName">--</strong>
+          </div>
+          <div class="tamper-detail-row">
+            <span>Signing Key (SHA-256 Fingerprint)</span>
+            <code id="signPdfSignerFp" class="fp-code-inline">--</code>
+          </div>
+        </div>
+
+        <form id="signPdfForm" novalidate>
+          <div class="field">
+            <label for="signPdfReasonInput">Signature Reason / Legal Attestation</label>
+            <span class="hint">Embedded inside the PDF signature dictionary (/Reason) and verifiable in Adobe Acrobat Reader</span>
+            <input
+              type="text"
+              id="signPdfReasonInput"
+              value="Bank Nusantara ATM Dispute Affidavit"
+              placeholder="Bank Nusantara ATM Dispute Affidavit"
+              required
+            >
+          </div>
+
+          <div id="signPdfAlert" class="alert-box hidden" role="alert"></div>
+
+          <div id="signPdfSuccessCard" class="sign-success-card hidden"></div>
+
+          <div class="sign-modal-actions">
+            <button type="button" class="btn btn-secondary btn-sm" onclick="document.getElementById('signPdfModal').close()">
+              Cancel
+            </button>
+            <button type="submit" id="btnConfirmSignPdf" class="btn btn-primary btn-sm">
+              <i data-lucide="pen-tool" class="icon icon-sm"></i>
+              Sign &amp; Re-Encrypt PDF
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Modal 5: Reusable Cryptographic Signature Verification Result -->
+  <dialog id="sigVerifyModal" closedby="any" aria-labelledby="sigVerifyModalTitle">
+    <div class="dialog-content">
+      <div class="dialog-header">
+        <h3 id="sigVerifyModalTitle">
+          <i data-lucide="file-check-2" class="icon icon-md"></i>
+          PDF Digital Signature Verification Report
+        </h3>
+        <button type="button" class="dialog-close-btn" onclick="document.getElementById('sigVerifyModal').close()" aria-label="Close dialog">
+          <i data-lucide="x" class="icon"></i>
+        </button>
+      </div>
+      <div class="dialog-body">
+        <div id="sigVerifyModalBody">
+          <div class="verify-loading-state">
+            <div class="spinner"></div>
+            <p>Verifying PDF /ByteRange digest and RSA-2048 CMS signature...</p>
+          </div>
+        </div>
+      </div>
+      <div class="dialog-footer">
+        <button type="button" class="btn btn-primary btn-sm" onclick="document.getElementById('sigVerifyModal').close()">
+          Close
         </button>
       </div>
     </div>

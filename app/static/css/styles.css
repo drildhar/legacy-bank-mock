@@ -2343,6 +2343,411 @@ dialog::backdrop {
   color: var(--success);
 }
 
+/* ==========================================================================
+   ASSIGNMENT 3: PDF DIGITAL SIGNATURES & VERIFICATION UI
+   ========================================================================== */
+
+.attachment-sig-box {
+  background: var(--bg-canvas);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 0.55rem 0.65rem;
+  margin-bottom: 0.6rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.sig-status-area {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.sig-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  width: fit-content;
+  font-size: 0.71rem;
+  font-weight: 700;
+  padding: 0.16rem 0.52rem;
+  border-radius: var(--radius-full);
+  letter-spacing: 0.01em;
+}
+
+.sig-pill-signed {
+  background: var(--success-bg);
+  color: var(--success);
+  border: 1px solid var(--success-border);
+}
+
+.sig-pill-unsigned {
+  background: var(--bg-subtle);
+  color: var(--ink-secondary);
+  border: 1px solid var(--border-strong);
+}
+
+.sig-meta-line {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attachment-sig-actions {
+  display: flex;
+  gap: 0.35rem;
+}
+
+.attachment-sig-actions > * {
+  flex: 1;
+  font-size: 0.74rem;
+  padding-left: 0.45rem;
+  padding-right: 0.45rem;
+}
+
+.shared-sig-box {
+  margin-bottom: 0.55rem;
+}
+
+.shared-actions-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.shared-actions-stack > * {
+  width: 100%;
+  justify-content: center;
+}
+
+/* Tab 5: Verify Signature & Keypair Generator */
+.verify-section {
+  padding: 1.2rem 1.4rem;
+  margin-bottom: 1rem;
+}
+
+.keypair-status-card {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.85rem;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 0.9rem 1.05rem;
+  margin-top: 0.75rem;
+}
+
+.keypair-identity-info {
+  display: flex;
+  flex-direction: column;
+  gap: 0.38rem;
+  min-width: 0;
+  flex: 1;
+}
+
+.keypair-meta-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  font-size: 0.82rem;
+}
+
+.keypair-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.keypair-warning-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.7rem;
+  background: var(--warning-bg);
+  border: 1px solid var(--warning-border);
+  border-radius: var(--radius-md);
+  padding: 0.8rem 0.95rem;
+  margin-top: 0.85rem;
+}
+
+.keypair-warning-body strong {
+  display: block;
+  color: #92400e;
+  font-size: 0.84rem;
+  margin-bottom: 0.15rem;
+}
+
+.keypair-warning-body p {
+  font-size: 0.79rem;
+  color: #78350f;
+}
+
+/* PDF Upload Dropzone */
+.pdf-upload-dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 0.55rem;
+  padding: 1.65rem 1.25rem;
+  margin-top: 0.75rem;
+  border: 1.5px dashed var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-canvas);
+  cursor: pointer;
+  transition: border-color var(--ease), background-color var(--ease);
+}
+
+.pdf-upload-dropzone:hover,
+.pdf-upload-dropzone.is-dragover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.dropzone-icon-wrap {
+  width: 42px;
+  height: 42px;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  color: var(--brand-blue);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: var(--shadow-xs);
+}
+
+.dropzone-copy strong {
+  display: block;
+  font-size: 0.86rem;
+  color: var(--ink-primary);
+}
+
+.dropzone-copy span {
+  display: block;
+  font-size: 0.77rem;
+  color: var(--ink-muted);
+  margin-top: 0.15rem;
+}
+
+.selected-file-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  margin-top: 0.75rem;
+  padding: 0.6rem 0.85rem;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-md);
+}
+
+.selected-file-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.82rem;
+  color: var(--brand-blue);
+  min-width: 0;
+}
+
+.selected-file-meta strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-size-mono {
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-secondary);
+}
+
+.verify-upload-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 0.85rem;
+}
+
+/* Verification Report Card (Shared by Tab 5 Inline + Modal #sigVerifyModal) */
+.verify-report-slot {
+  margin-top: 1.15rem;
+  padding-top: 1.15rem;
+  border-top: 1px solid var(--border);
+}
+
+.verify-report-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.verify-verdict-banner {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  padding: 0.9rem 1rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+}
+
+.verify-verdict-left {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.7rem;
+  flex: 1;
+  min-width: 220px;
+}
+
+.verify-verdict-title {
+  display: block;
+  font-size: 0.92rem;
+  font-weight: 700;
+}
+
+.verify-verdict-sub {
+  font-size: 0.79rem;
+  margin-top: 0.15rem;
+  line-height: 1.45;
+}
+
+.verify-verdict-valid {
+  background: var(--success-bg);
+  border-color: var(--success-border);
+  color: var(--success);
+}
+
+.verify-verdict-valid .verify-verdict-sub {
+  color: #166534;
+}
+
+.verify-verdict-invalid {
+  background: var(--danger-bg);
+  border-color: var(--danger-border);
+  color: var(--danger);
+}
+
+.verify-verdict-invalid .verify-verdict-sub {
+  color: #991b1b;
+}
+
+.verify-verdict-unsigned {
+  background: var(--warning-bg);
+  border-color: var(--warning-border);
+  color: var(--warning);
+}
+
+.verify-verdict-unsigned .verify-verdict-sub {
+  color: #92400e;
+}
+
+.verify-status-code {
+  font-family: var(--font-mono);
+  font-size: 0.71rem;
+  font-weight: 700;
+  padding: 0.2rem 0.55rem;
+  border-radius: var(--radius-full);
+  background: rgba(255, 255, 255, 0.8);
+  border: 1px solid currentColor;
+  white-space: nowrap;
+}
+
+.verify-registry-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+  padding: 0.75rem 0.95rem;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.verify-registry-info {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  font-size: 0.8rem;
+}
+
+.verify-registry-info strong {
+  color: var(--ink-primary);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.verify-registry-info span {
+  color: var(--ink-secondary);
+  font-size: 0.77rem;
+}
+
+.verify-owner-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  align-items: center;
+}
+
+.verify-loading-state {
+  text-align: center;
+  padding: 1.6rem 1rem;
+  color: var(--ink-secondary);
+  font-size: 0.83rem;
+}
+
+/* Sign PDF Modal Extras */
+.sign-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-top: 0.9rem;
+}
+
+.sign-success-card {
+  background: var(--success-bg);
+  border: 1px solid var(--success-border);
+  border-radius: var(--radius-md);
+  padding: 0.85rem 1rem;
+  margin-top: 0.75rem;
+  color: #166534;
+  font-size: 0.8rem;
+}
+
+.sign-success-card strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  color: var(--success);
+  font-size: 0.85rem;
+  margin-bottom: 0.35rem;
+}
+
+.sign-success-meta {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  margin-top: 0.45rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.22rem;
+  overflow-wrap: anywhere;
+}
+
 @media (max-width: 768px) {
   .top-bar-inner,
   .portal-nav {

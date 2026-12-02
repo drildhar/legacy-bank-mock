@@ -139,7 +139,9 @@ const AppState = {
   shareDirectory: [],
   incomingShares: [],
   outgoingShares: [],
-  unlockedSharedCases: {}
+  unlockedSharedCases: {},
+  pendingSignTarget: null,
+  selectedVerifyFile: null
 };
 
 function escapeHtml(value) {
@@ -285,6 +287,7 @@ function renderAuthenticatedState() {
   if (sharingFpEl) {
     sharingFpEl.textContent = fp || 'Unavailable — sign in again to initialize RSA-2048 keypair';
   }
+  renderVerifyKeypairPanel();
   refreshIcons();
 }
 
@@ -391,6 +394,8 @@ async function handleSignOut() {
   AppState.incomingShares = [];
   AppState.outgoingShares = [];
   AppState.unlockedSharedCases = {};
+  AppState.pendingSignTarget = null;
+  AppState.selectedVerifyFile = null;
   renderLoggedOutState();
 }
 
@@ -645,6 +650,11 @@ function setupAttachmentDetails(c) {
     if (cat === 'office_doc') btn.setAttribute('data-attachment-id', officeDocId);
     if (cat === 'video_evidence') btn.setAttribute('data-attachment-id', videoId);
   });
+
+  // Update PDF Digital Signature Controls for PDF attachments (ID Scan if PDF & Office Doc if PDF)
+  updateVaultAttachmentSignatureUi('IdScan', caseId, idScan);
+  updateVaultAttachmentSignatureUi('OfficeDoc', caseId, officeDoc);
+  refreshIcons();
 }
 
 function updateComparisonTable(c) {
@@ -1377,6 +1387,8 @@ function renderUnlockedSharedCaseHtml(shareId, unlockedData) {
   const idUrl = idScan ? `/api/shares/${encodeURIComponent(shareId)}/attachments/${encodeURIComponent(idScan.id)}/download` : '#';
   const docUrl = officeDoc ? `/api/shares/${encodeURIComponent(shareId)}/attachments/${encodeURIComponent(officeDoc.id)}/download` : '#';
   const vidUrl = videoDoc ? `/api/shares/${encodeURIComponent(shareId)}/attachments/${encodeURIComponent(videoDoc.id)}/download` : '#';
+  const idIsPdf = isPdfAttachment(idScan);
+  const docIsPdf = isPdfAttachment(officeDoc);
 
   return `
     <div class="unlocked-shared-panel">
@@ -1428,8 +1440,14 @@ function renderUnlockedSharedCaseHtml(shareId, unlockedData) {
               <span class="file-name">${escapeHtml(idScan.filename)}</span>
               <span class="file-size">${((idScan.plaintext_size || 0) / 1024).toFixed(1)} KB</span>
             </div>
-            <div class="attachment-actions">
+            ${idIsPdf ? `<div class="attachment-sig-box shared-sig-box">${buildAttachmentSignatureBadgeHtml(idScan)}</div>` : ''}
+            <div class="attachment-actions ${idIsPdf ? 'shared-actions-stack' : ''}">
               <a href="${escapeHtml(idUrl)}" class="btn btn-sm btn-primary" download>${svgIcon('download', 'icon-sm')} Download Verified ID Scan</a>
+              ${idIsPdf ? `
+                <button type="button" class="btn btn-sm btn-secondary btn-verify-shared-pdf" data-share-id="${escapeHtml(shareId)}" data-attachment-id="${escapeHtml(idScan.id)}" data-filename="${escapeHtml(idScan.filename)}">
+                  ${svgIcon('file-check-2', 'icon-sm')} Verify Signature
+                </button>
+              ` : ''}
             </div>
           </div>
         ` : ''}
@@ -1452,8 +1470,14 @@ function renderUnlockedSharedCaseHtml(shareId, unlockedData) {
               <span class="file-name">${escapeHtml(officeDoc.filename)}</span>
               <span class="file-size">${((officeDoc.plaintext_size || 0) / 1024).toFixed(1)} KB</span>
             </div>
-            <div class="attachment-actions">
+            ${docIsPdf ? `<div class="attachment-sig-box shared-sig-box">${buildAttachmentSignatureBadgeHtml(officeDoc)}</div>` : ''}
+            <div class="attachment-actions ${docIsPdf ? 'shared-actions-stack' : ''}">
               <a href="${escapeHtml(docUrl)}" class="btn btn-sm btn-primary" download>${svgIcon('download', 'icon-sm')} Download Verified Document</a>
+              ${docIsPdf ? `
+                <button type="button" class="btn btn-sm btn-secondary btn-verify-shared-pdf" data-share-id="${escapeHtml(shareId)}" data-attachment-id="${escapeHtml(officeDoc.id)}" data-filename="${escapeHtml(officeDoc.filename)}">
+                  ${svgIcon('file-check-2', 'icon-sm')} Verify Signature
+                </button>
+              ` : ''}
             </div>
           </div>
         ` : ''}
@@ -1701,6 +1725,609 @@ function setupRawModalTabs() {
 }
 
 // ============================================================================
+// 10B. ASSIGNMENT 3: PDF DIGITAL SIGNATURES, KEYPAIR GEN & VERIFICATION
+// ============================================================================
+
+function isPdfAttachment(att) {
+  if (!att) return false;
+  const mime = String(att.mime_type || '').toLowerCase().trim();
+  const fname = String(att.filename || '').toLowerCase().trim();
+  return mime === 'application/pdf' || fname.endsWith('.pdf');
+}
+
+function normalizeCipherParam(cipher) {
+  const c = String(cipher || 'aes').toLowerCase().trim();
+  if (c.startsWith('des')) return 'des';
+  if (c.startsWith('rc4')) return 'rc4';
+  return 'aes';
+}
+
+function formatSignatureTimestamp(isoStr) {
+  if (!isoStr) return 'Timestamp unavailable';
+  const d = new Date(isoStr);
+  if (Number.isNaN(d.getTime())) return String(isoStr);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} UTC`;
+}
+
+function formatFileSizeBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+  if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${n} B`;
+}
+
+function buildAttachmentSignatureBadgeHtml(att) {
+  if (att && att.is_signed) {
+    const signedAtStr = formatSignatureTimestamp(att.signed_at);
+    const shortFp = shortenFingerprint(att.signature_fingerprint);
+    const fullTitle = `Signed at ${att.signed_at || '--'}\nFingerprint: ${att.signature_fingerprint || '--'}${att.signature_reason ? '\nReason: ' + att.signature_reason : ''}`;
+    return `
+      <span class="sig-pill sig-pill-signed" title="${escapeHtml(fullTitle)}">
+        ${svgIcon('shield-check', 'icon-sm')} Signed &middot; RSA-2048
+      </span>
+      <div class="sig-meta-line" title="${escapeHtml(fullTitle)}">
+        ${escapeHtml(signedAtStr)} &middot; ${escapeHtml(shortFp)}
+      </div>
+    `;
+  }
+  return `
+    <span class="sig-pill sig-pill-unsigned">
+      ${svgIcon('file-clock', 'icon-sm')} Unsigned PDF
+    </span>
+  `;
+}
+
+function updateVaultAttachmentSignatureUi(suffix, caseId, att) {
+  const box = document.getElementById(`sigBox${suffix}`);
+  const statusEl = document.getElementById(`sigStatus${suffix}`);
+  const signBtn = document.getElementById(`btnSign${suffix}`);
+  const verifyBtn = document.getElementById(`btnVerify${suffix}`);
+  if (!box || !statusEl || !signBtn || !verifyBtn) return;
+
+  if (!isPdfAttachment(att)) {
+    box.classList.add('hidden');
+    return;
+  }
+
+  const attId = att.id || (suffix === 'IdScan' ? 'id_scan' : 'office_doc');
+  const filename = att.filename || 'document.pdf';
+
+  box.classList.remove('hidden');
+  statusEl.innerHTML = buildAttachmentSignatureBadgeHtml(att);
+
+  signBtn.setAttribute('data-case-id', caseId);
+  signBtn.setAttribute('data-attachment-id', attId);
+  signBtn.setAttribute('data-filename', filename);
+  signBtn.setAttribute('data-is-signed', att.is_signed ? 'true' : 'false');
+
+  verifyBtn.setAttribute('data-case-id', caseId);
+  verifyBtn.setAttribute('data-attachment-id', attId);
+  verifyBtn.setAttribute('data-filename', filename);
+}
+
+function openSignPdfModal({ caseId, attachmentId, filename, isSigned }) {
+  const dialog = document.getElementById('signPdfModal');
+  if (!dialog) return;
+
+  AppState.pendingSignTarget = { caseId, attachmentId, filename, isSigned };
+
+  const targetNameEl = document.getElementById('signPdfTargetName');
+  const fpEl = document.getElementById('signPdfSignerFp');
+  const reasonInput = document.getElementById('signPdfReasonInput');
+  const alertBox = document.getElementById('signPdfAlert');
+  const successCard = document.getElementById('signPdfSuccessCard');
+  const confirmBtn = document.getElementById('btnConfirmSignPdf');
+
+  if (targetNameEl) {
+    targetNameEl.textContent = isSigned ? `${filename} (already signed — will append new signature)` : filename;
+  }
+  const fp = AppState.currentUser && AppState.currentUser.public_key_fingerprint;
+  if (fpEl) {
+    fpEl.textContent = fp || 'No RSA-2048 keypair provisioned (generate one in Verify Signature tab)';
+  }
+  if (reasonInput) {
+    reasonInput.value = 'Bank Nusantara ATM Dispute Affidavit';
+  }
+  if (alertBox) {
+    alertBox.classList.add('hidden');
+    alertBox.classList.remove('alert-error', 'alert-success');
+    alertBox.textContent = '';
+  }
+  if (successCard) {
+    successCard.classList.add('hidden');
+    successCard.innerHTML = '';
+  }
+  if (confirmBtn) {
+    confirmBtn.disabled = false;
+    confirmBtn.innerHTML = `${svgIcon('pen-tool', 'icon-sm')} Sign &amp; Re-Encrypt PDF`;
+  }
+
+  dialog.showModal();
+  refreshIcons();
+}
+
+async function handleSignPdfSubmit(e) {
+  e.preventDefault();
+  const target = AppState.pendingSignTarget;
+  if (!target) return;
+
+  const reasonInput = document.getElementById('signPdfReasonInput');
+  const alertBox = document.getElementById('signPdfAlert');
+  const successCard = document.getElementById('signPdfSuccessCard');
+  const confirmBtn = document.getElementById('btnConfirmSignPdf');
+
+  const reason = (reasonInput && reasonInput.value.trim()) || 'Bank Nusantara ATM Dispute Affidavit';
+
+  if (alertBox) {
+    alertBox.classList.add('hidden');
+    alertBox.classList.remove('alert-error', 'alert-success');
+    alertBox.textContent = '';
+  }
+  if (successCard) {
+    successCard.classList.add('hidden');
+    successCard.innerHTML = '';
+  }
+
+  const origHtml = confirmBtn ? confirmBtn.innerHTML : '';
+  if (confirmBtn) {
+    confirmBtn.disabled = true;
+    confirmBtn.innerHTML = `${svgIcon('loader', 'icon-sm')} Signing &amp; Re-Encrypting...`;
+    refreshIcons();
+  }
+
+  try {
+    const res = await apiFetch(
+      `/api/cases/${encodeURIComponent(target.caseId)}/attachments/${encodeURIComponent(target.attachmentId)}/sign`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ reason })
+      }
+    );
+    const data = await res.json();
+
+    if (res.ok && data.signature) {
+      const sig = data.signature;
+      const brStr = Array.isArray(sig.byte_range) ? `[${sig.byte_range.join(', ')}]` : '--';
+      if (successCard) {
+        successCard.innerHTML = `
+          <strong>${svgIcon('shield-check', 'icon-sm')} PDF Signed &amp; Re-Encrypted Across All 3 Cipher Vaults</strong>
+          <p>
+            The signed PDF has been re-encrypted into your AES-256-CBC, DES-CBC, and RC4 vaults. Download it from Vault Explorer to verify in Adobe Acrobat Reader or upload it in the <strong>Verify Signature</strong> tab.
+          </p>
+          <div class="sign-success-meta">
+            <span><strong>Fingerprint:</strong> ${escapeHtml(sig.signer_fingerprint || '--')}</span>
+            <span><strong>Signed At:</strong> ${escapeHtml(sig.signed_at || '--')}</span>
+            <span><strong>/ByteRange:</strong> ${escapeHtml(brStr)}</span>
+            <span><strong>PDF SHA-256:</strong> ${escapeHtml(sig.pdf_sha256 || '--')}</span>
+          </div>
+        `;
+        successCard.classList.remove('hidden');
+      }
+
+      // Refresh active case so Vault Explorer badges, file sizes, and SHA-256 update immediately
+      await selectCase(target.caseId);
+      refreshIcons();
+    } else if (alertBox) {
+      alertBox.textContent = data.error || 'Failed to sign PDF attachment.';
+      alertBox.classList.add('alert-error');
+      alertBox.classList.remove('hidden');
+    }
+  } catch (err) {
+    if (alertBox) {
+      alertBox.textContent = 'Network error while signing PDF attachment.';
+      alertBox.classList.add('alert-error');
+      alertBox.classList.remove('hidden');
+    }
+  } finally {
+    if (confirmBtn) {
+      confirmBtn.disabled = false;
+      confirmBtn.innerHTML = origHtml || `${svgIcon('pen-tool', 'icon-sm')} Sign &amp; Re-Encrypt PDF`;
+      refreshIcons();
+    }
+  }
+}
+
+function buildVerificationReportHtml(report, context = {}) {
+  const status = String(report.status || (report.valid ? 'VALID' : 'INVALID')).toUpperCase();
+  const isValid = Boolean(report.valid);
+  const isUnsigned = !isValid && !report.has_signature && status === 'UNSIGNED';
+
+  let bannerClass = 'verify-verdict-invalid';
+  let verdictIcon = 'shield-alert';
+  let verdictTitle = 'Tampered / Invalid Signature';
+  let verdictDesc = report.error || 'Cryptographic verification failed. The PDF bytes or embedded signature are invalid or modified.';
+
+  if (isValid) {
+    bannerClass = 'verify-verdict-valid';
+    verdictIcon = 'shield-check';
+    verdictTitle = 'Valid Digital Signature';
+    verdictDesc = 'The PDF /ByteRange SHA-256 digest and embedded RSASSA-PKCS1-v1_5 CMS signature are mathematically intact with no post-signing modifications.';
+  } else if (isUnsigned) {
+    bannerClass = 'verify-verdict-unsigned';
+    verdictIcon = 'file-question';
+    verdictTitle = 'Unsigned Document';
+    verdictDesc = report.error || 'No ISO 32000-1 digital signature dictionary (/ByteRange) was found in this PDF.';
+  }
+
+  const contextChips = [];
+  if (context.filename || report.filename) {
+    contextChips.push(`File: ${context.filename || report.filename}`);
+  }
+  if (report.cipher_used) {
+    const msPart = report.decryption_time_ms !== undefined ? ` (${report.decryption_time_ms} ms)` : '';
+    contextChips.push(`Vault Cipher: ${report.cipher_used}${msPart}`);
+  } else if (context.cipherLabel) {
+    contextChips.push(`Vault Cipher: ${context.cipherLabel}`);
+  }
+  if (report.owner_username) {
+    contextChips.push(`Shared Owner: ${report.owner_username}`);
+  }
+  if (report.file_size !== undefined) {
+    contextChips.push(`Size: ${formatFileSizeBytes(report.file_size)}`);
+  }
+
+  // Bank Nusantara Registry Check + Owner Ownership Match
+  let registryHtml = '';
+  if (report.has_signature || report.registered_user || report.matches_expected_owner !== null && report.matches_expected_owner !== undefined) {
+    const regUser = report.registered_user;
+    const regTitle = regUser
+      ? `${svgIcon('badge-check', 'icon-sm')} Registered Bank Nusantara Signer`
+      : `${svgIcon('globe', 'icon-sm')} External / Unregistered Certificate`;
+    const regDesc = regUser
+      ? `Matched account: ${escapeHtml(regUser.username)} (${escapeHtml(regUser.email)})`
+      : 'This certificate\'s RSA public key fingerprint does not match any registered Bank Nusantara account.';
+
+    let ownerBadge = '';
+    if (report.matches_expected_owner === true) {
+      ownerBadge = `<span class="badge badge-success">${svgIcon('shield-check', 'icon-sm')} Matches Case Owner</span>`;
+    } else if (report.matches_expected_owner === false) {
+      ownerBadge = `<span class="badge badge-danger">${svgIcon('alert-triangle', 'icon-sm')} Owner Key Mismatch</span>`;
+    }
+
+    const regBadge = regUser
+      ? `<span class="badge badge-success">Registry Verified</span>`
+      : `<span class="badge badge-info">External Signer</span>`;
+
+    registryHtml = `
+      <div class="verify-registry-bar">
+        <div class="verify-registry-info">
+          <strong>${regTitle}</strong>
+          <span>${regDesc}</span>
+        </div>
+        <div class="verify-owner-badges">
+          ${regBadge}
+          ${ownerBadge}
+        </div>
+      </div>
+    `;
+  }
+
+  const byteRangeText = Array.isArray(report.byte_range)
+    ? `[${report.byte_range.join(', ')}]`
+    : 'None';
+
+  const detailsRows = [
+    { label: 'Verification Status', value: `<code>${escapeHtml(status)}</code>` },
+    { label: 'Signer Common Name (CN)', value: `<strong>${escapeHtml(report.signer_cn || '--')}</strong>` },
+    { label: 'Signer Email', value: `<code>${escapeHtml(report.signer_email || '--')}</code>` },
+    { label: 'RSA-2048 Fingerprint', value: `<code>${escapeHtml(report.signer_fingerprint || '--')}</code>` },
+    { label: 'Signing Timestamp (UTC)', value: `<code>${escapeHtml(report.signed_at || '--')}</code>` },
+    { label: 'Signature Reason', value: `<strong>${escapeHtml(report.reason || '--')}</strong>` },
+    { label: 'PDF /ByteRange Offsets', value: `<code>${escapeHtml(byteRangeText)}</code>` }
+  ];
+
+  if (report.error && !isValid) {
+    detailsRows.push({
+      label: 'Cryptographic Diagnostic',
+      value: `<code class="text-danger">${escapeHtml(report.error)}</code>`
+    });
+  }
+
+  return `
+    <div class="verify-report-card">
+      <div class="verify-verdict-banner ${bannerClass}">
+        <div class="verify-verdict-left">
+          ${svgIcon(verdictIcon, 'icon-lg')}
+          <div>
+            <strong class="verify-verdict-title">${escapeHtml(verdictTitle)}</strong>
+            <p class="verify-verdict-sub">${escapeHtml(verdictDesc)}</p>
+            ${contextChips.length > 0 ? `<p class="verify-verdict-sub"><strong>${escapeHtml(contextChips.join(' · '))}</strong></p>` : ''}
+          </div>
+        </div>
+        <span class="verify-status-code">${escapeHtml(status)}</span>
+      </div>
+
+      ${registryHtml}
+
+      <div class="tamper-details-list">
+        ${detailsRows.map(r => `
+          <div class="tamper-detail-row">
+            <span>${escapeHtml(r.label)}</span>
+            ${r.value}
+          </div>
+        `).join('')}
+      </div>
+    </div>
+  `;
+}
+
+function openSigVerifyModalLoading(titleText) {
+  const dialog = document.getElementById('sigVerifyModal');
+  const body = document.getElementById('sigVerifyModalBody');
+  if (!dialog || !body) return;
+  body.innerHTML = `
+    <div class="verify-loading-state">
+      <div class="spinner"></div>
+      <p>${escapeHtml(titleText || 'Verifying PDF /ByteRange digest and RSA-2048 signature...')}</p>
+    </div>
+  `;
+  dialog.showModal();
+}
+
+async function handleVerifyVaultPdf({ caseId, attachmentId, filename }) {
+  const cipherParam = normalizeCipherParam(AppState.activeCipher);
+  const cipherLabel = AppState.activeCipher.toUpperCase();
+  openSigVerifyModalLoading(`Decrypting via ${cipherLabel} and verifying PDF digital signature...`);
+
+  const body = document.getElementById('sigVerifyModalBody');
+  try {
+    const res = await apiFetch(
+      `/api/cases/${encodeURIComponent(caseId)}/attachments/${encodeURIComponent(attachmentId)}/verify?cipher=${encodeURIComponent(cipherParam)}`
+    );
+    const data = await res.json();
+    if (res.ok) {
+      body.innerHTML = buildVerificationReportHtml(data, { filename, cipherLabel });
+    } else {
+      body.innerHTML = buildVerificationReportHtml(
+        {
+          valid: false,
+          has_signature: false,
+          status: 'TAMPERED_CONTENT',
+          error: data.error || `Vault decryption or verification failed under ${cipherLabel}.`
+        },
+        { filename, cipherLabel }
+      );
+    }
+  } catch (err) {
+    body.innerHTML = buildVerificationReportHtml(
+      {
+        valid: false,
+        has_signature: false,
+        status: 'VERIFICATION_ERROR',
+        error: `Network error verifying vault PDF: ${err.message}`
+      },
+      { filename, cipherLabel }
+    );
+  }
+  refreshIcons();
+}
+
+async function handleVerifySharedPdf({ shareId, attachmentId, filename }) {
+  openSigVerifyModalLoading('Decrypting shared AES-256-GCM snapshot and verifying owner RSA-2048 signature...');
+
+  const body = document.getElementById('sigVerifyModalBody');
+  try {
+    const res = await apiFetch(
+      `/api/shares/${encodeURIComponent(shareId)}/attachments/${encodeURIComponent(attachmentId)}/verify`
+    );
+    const data = await res.json();
+    if (res.ok) {
+      body.innerHTML = buildVerificationReportHtml(data, { filename });
+    } else {
+      body.innerHTML = buildVerificationReportHtml(
+        {
+          valid: false,
+          has_signature: false,
+          status: 'VERIFICATION_DENIED',
+          error: data.error || 'Unable to verify shared PDF signature.'
+        },
+        { filename }
+      );
+    }
+  } catch (err) {
+    body.innerHTML = buildVerificationReportHtml(
+      {
+        valid: false,
+        has_signature: false,
+        status: 'VERIFICATION_ERROR',
+        error: `Network error verifying shared PDF: ${err.message}`
+      },
+      { filename }
+    );
+  }
+  refreshIcons();
+}
+
+function renderVerifyKeypairPanel() {
+  const user = AppState.currentUser;
+  const identityEl = document.getElementById('verifyAccountIdentity');
+  const fpEl = document.getElementById('verifyMyFingerprint');
+  const badgeEl = document.getElementById('verifyKeypairStatusBadge');
+  const warningBanner = document.getElementById('missingKeypairBanner');
+  const genBtn = document.getElementById('btnGenerateKeypair');
+  const copyBtn = document.getElementById('btnCopyVerifyFingerprint');
+
+  if (!identityEl || !fpEl || !badgeEl) return;
+
+  const username = user ? (user.username || 'Customer') : '--';
+  const email = user && user.email ? ` (${user.email})` : '';
+  identityEl.textContent = `${username}${email}`;
+
+  const fp = user && user.public_key_fingerprint ? user.public_key_fingerprint : null;
+  const hasKeypair = user
+    ? (user.has_keypair !== undefined ? Boolean(user.has_keypair) : Boolean(fp))
+    : false;
+
+  if (hasKeypair && fp) {
+    fpEl.textContent = fp;
+    badgeEl.className = 'status-pill status-pill-approved';
+    badgeEl.innerHTML = '<span class="status-dot dot-green" aria-hidden="true"></span>RSA-2048 Keypair Active';
+    if (warningBanner) warningBanner.classList.add('hidden');
+    if (genBtn) genBtn.classList.add('hidden');
+    if (copyBtn) copyBtn.classList.remove('hidden');
+  } else {
+    fpEl.textContent = 'Not generated yet';
+    badgeEl.className = 'status-pill status-pill-pending';
+    badgeEl.innerHTML = '<span class="status-dot dot-amber" aria-hidden="true"></span>No Keypair Provisioned';
+    if (warningBanner) warningBanner.classList.remove('hidden');
+    if (genBtn) genBtn.classList.remove('hidden');
+    if (copyBtn) copyBtn.classList.add('hidden');
+  }
+}
+
+async function refreshKeypairStatusFromMe() {
+  try {
+    const res = await apiFetch('/api/auth/me');
+    if (res.ok) {
+      const data = await res.json();
+      if (data.authenticated && data.user) {
+        AppState.currentUser = data.user;
+        renderAuthenticatedState();
+      }
+    }
+  } catch (err) {
+    console.warn('Could not refresh keypair status:', err);
+  }
+}
+
+async function handleGenerateKeypair() {
+  const btn = document.getElementById('btnGenerateKeypair');
+  const alertBox = document.getElementById('keypairGenAlert');
+  if (alertBox) {
+    alertBox.classList.add('hidden');
+    alertBox.classList.remove('alert-error', 'alert-success');
+    alertBox.textContent = '';
+  }
+
+  const origHtml = btn ? btn.innerHTML : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = `${svgIcon('loader', 'icon-sm')} Generating RSA-2048...`;
+    refreshIcons();
+  }
+
+  try {
+    const res = await apiFetch('/api/auth/keys/generate', { method: 'POST' });
+    const data = await res.json();
+    if (res.ok && data.public_key_fingerprint) {
+      if (!AppState.currentUser) AppState.currentUser = {};
+      AppState.currentUser.public_key_fingerprint = data.public_key_fingerprint;
+      AppState.currentUser.has_keypair = true;
+      renderAuthenticatedState();
+      if (alertBox) {
+        alertBox.textContent = data.message || 'RSA-2048 keypair generated, KEK-wrapped, and activated in your session.';
+        alertBox.classList.add('alert-success');
+        alertBox.classList.remove('hidden');
+      }
+    } else if (alertBox) {
+      alertBox.textContent = data.error || 'Could not generate RSA-2048 keypair.';
+      alertBox.classList.add('alert-error');
+      alertBox.classList.remove('hidden');
+    }
+  } catch (err) {
+    if (alertBox) {
+      alertBox.textContent = 'Network error while generating RSA-2048 keypair.';
+      alertBox.classList.add('alert-error');
+      alertBox.classList.remove('hidden');
+    }
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = origHtml || `${svgIcon('key-round', 'icon-sm')} Generate RSA-2048 Keypair`;
+      refreshIcons();
+    }
+  }
+}
+
+function updateSelectedVerifyFile(file) {
+  const row = document.getElementById('verifySelectedFileRow');
+  const nameEl = document.getElementById('verifySelectedFileName');
+  const sizeEl = document.getElementById('verifySelectedFileSize');
+  const alertBox = document.getElementById('verifyUploadAlert');
+
+  if (alertBox) {
+    alertBox.classList.add('hidden');
+    alertBox.textContent = '';
+  }
+
+  AppState.selectedVerifyFile = file || null;
+  if (!row || !nameEl || !sizeEl) return;
+
+  if (file) {
+    nameEl.textContent = file.name;
+    sizeEl.textContent = formatFileSizeBytes(file.size);
+    row.classList.remove('hidden');
+  } else {
+    row.classList.add('hidden');
+    const input = document.getElementById('verifyPdfFileInput');
+    if (input) input.value = '';
+  }
+  refreshIcons();
+}
+
+async function handleVerifyUploadSubmit(e) {
+  e.preventDefault();
+  const input = document.getElementById('verifyPdfFileInput');
+  const alertBox = document.getElementById('verifyUploadAlert');
+  const reportSlot = document.getElementById('standaloneVerifyReport');
+  const submitBtn = document.getElementById('btnRunVerifyUpload');
+
+  const file = AppState.selectedVerifyFile || (input && input.files && input.files[0]);
+
+  if (alertBox) {
+    alertBox.classList.add('hidden');
+    alertBox.textContent = '';
+  }
+
+  if (!file) {
+    if (alertBox) {
+      alertBox.textContent = 'Please select or drop a PDF file to verify its digital signature.';
+      alertBox.classList.remove('hidden');
+    }
+    return;
+  }
+
+  const origHtml = submitBtn ? submitBtn.innerHTML : '';
+  if (submitBtn) {
+    submitBtn.disabled = true;
+    submitBtn.innerHTML = `${svgIcon('loader', 'icon-sm')} Verifying Signature...`;
+    refreshIcons();
+  }
+
+  const formData = new FormData();
+  formData.append('file', file, file.name);
+
+  try {
+    const res = await apiFetch('/api/signatures/verify-upload', {
+      method: 'POST',
+      body: formData
+    });
+    const data = await res.json();
+    if (res.ok) {
+      if (reportSlot) {
+        reportSlot.innerHTML = buildVerificationReportHtml(data, { filename: data.filename || file.name });
+        reportSlot.classList.remove('hidden');
+      }
+    } else if (alertBox) {
+      alertBox.textContent = data.error || 'Could not verify the uploaded PDF.';
+      alertBox.classList.remove('hidden');
+    }
+  } catch (err) {
+    if (alertBox) {
+      alertBox.textContent = 'Network error while uploading PDF for signature verification.';
+      alertBox.classList.remove('hidden');
+    }
+  } finally {
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.innerHTML = origHtml || `${svgIcon('file-check-2', 'icon-sm')} Verify PDF Signature`;
+    }
+    refreshIcons();
+  }
+}
+
+// ============================================================================
 // 11. INITIALIZATION
 // ============================================================================
 
@@ -1713,6 +2340,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   setupDialogLightDismiss(document.getElementById('vaultInspectorDialog'));
   setupDialogLightDismiss(document.getElementById('tamperResultDialog'));
   setupDialogLightDismiss(document.getElementById('shareKeyModal'));
+  setupDialogLightDismiss(document.getElementById('signPdfModal'));
+  setupDialogLightDismiss(document.getElementById('sigVerifyModal'));
 
   const openSystemInfo = () => {
     const dlg = document.getElementById('systemInfoModal');
@@ -1740,6 +2369,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     switchTab('tabSharingBtn', 'tabSharingPanel');
     loadSharingWorkspace();
   });
+  const tabVerifyBtn = document.getElementById('tabVerifyBtn');
+  if (tabVerifyBtn) {
+    tabVerifyBtn.addEventListener('click', () => {
+      switchTab('tabVerifyBtn', 'tabVerifyPanel');
+      refreshKeypairStatusFromMe();
+    });
+  }
 
   // 5. Auth form submissions
   document.getElementById('signInForm').addEventListener('submit', handleSignIn);
@@ -1758,10 +2394,31 @@ document.addEventListener('DOMContentLoaded', async () => {
   // 8. Benchmark runner
   document.getElementById('btnRunBenchmark').addEventListener('click', runLiveBenchmark);
 
-  // 9. Tamper buttons event delegation
+  // 9. Tamper & Vault PDF Signature buttons event delegation
   document.addEventListener('click', (e) => {
-    const btn = e.target.closest('.btn-tamper-test');
-    if (btn) simulateTamperTest({ currentTarget: btn });
+    const tamperBtn = e.target.closest('.btn-tamper-test');
+    if (tamperBtn) {
+      simulateTamperTest({ currentTarget: tamperBtn });
+      return;
+    }
+    const signBtn = e.target.closest('.btn-sign-pdf');
+    if (signBtn) {
+      openSignPdfModal({
+        caseId: signBtn.getAttribute('data-case-id') || AppState.selectedCaseId,
+        attachmentId: signBtn.getAttribute('data-attachment-id'),
+        filename: signBtn.getAttribute('data-filename') || 'document.pdf',
+        isSigned: signBtn.getAttribute('data-is-signed') === 'true'
+      });
+      return;
+    }
+    const verifyVaultBtn = e.target.closest('.btn-verify-vault-pdf');
+    if (verifyVaultBtn) {
+      handleVerifyVaultPdf({
+        caseId: verifyVaultBtn.getAttribute('data-case-id') || AppState.selectedCaseId,
+        attachmentId: verifyVaultBtn.getAttribute('data-attachment-id'),
+        filename: verifyVaultBtn.getAttribute('data-filename') || 'document.pdf'
+      });
+    }
   });
 
   // 10. Data Sharing (Assignment 2) bindings
@@ -1790,6 +2447,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   };
   const btnCopyMyFp = document.getElementById('btnCopyMyFingerprint');
   if (btnCopyMyFp) btnCopyMyFp.addEventListener('click', () => copyMyFpHandler(btnCopyMyFp));
+  const btnCopyVerifyFp = document.getElementById('btnCopyVerifyFingerprint');
+  if (btnCopyVerifyFp) btnCopyVerifyFp.addEventListener('click', () => copyMyFpHandler(btnCopyVerifyFp));
   const headerFpBadge = document.getElementById('headerRsaFingerprint');
   if (headerFpBadge) headerFpBadge.addEventListener('click', () => copyMyFpHandler(headerFpBadge));
 
@@ -1831,6 +2490,69 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (unlockBtn) {
         const cardEl = unlockBtn.closest('[data-share-card]');
         handleUnlockShare(unlockBtn.getAttribute('data-share-id'), cardEl, unlockBtn);
+        return;
+      }
+      const verifySharedBtn = e.target.closest('.btn-verify-shared-pdf');
+      if (verifySharedBtn) {
+        handleVerifySharedPdf({
+          shareId: verifySharedBtn.getAttribute('data-share-id'),
+          attachmentId: verifySharedBtn.getAttribute('data-attachment-id'),
+          filename: verifySharedBtn.getAttribute('data-filename') || 'shared_document.pdf'
+        });
+      }
+    });
+  }
+
+  // 10B. Assignment 3 PDF Signing, Keypair Generator & Standalone Verifier bindings
+  const signPdfForm = document.getElementById('signPdfForm');
+  if (signPdfForm) signPdfForm.addEventListener('submit', handleSignPdfSubmit);
+
+  const btnGenerateKeypair = document.getElementById('btnGenerateKeypair');
+  if (btnGenerateKeypair) btnGenerateKeypair.addEventListener('click', handleGenerateKeypair);
+
+  const verifyUploadForm = document.getElementById('verifyUploadForm');
+  if (verifyUploadForm) verifyUploadForm.addEventListener('submit', handleVerifyUploadSubmit);
+
+  const verifyFileInput = document.getElementById('verifyPdfFileInput');
+  if (verifyFileInput) {
+    verifyFileInput.addEventListener('change', (e) => {
+      const file = e.target.files && e.target.files[0];
+      updateSelectedVerifyFile(file || null);
+    });
+  }
+
+  const btnClearVerifyFile = document.getElementById('btnClearVerifyFile');
+  if (btnClearVerifyFile) {
+    btnClearVerifyFile.addEventListener('click', () => {
+      updateSelectedVerifyFile(null);
+      const reportSlot = document.getElementById('standaloneVerifyReport');
+      if (reportSlot) {
+        reportSlot.classList.add('hidden');
+        reportSlot.innerHTML = '';
+      }
+    });
+  }
+
+  const verifyDropzone = document.getElementById('verifyDropzone');
+  if (verifyDropzone) {
+    ['dragenter', 'dragover'].forEach(evtName => {
+      verifyDropzone.addEventListener(evtName, (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        verifyDropzone.classList.add('is-dragover');
+      });
+    });
+    ['dragleave', 'drop'].forEach(evtName => {
+      verifyDropzone.addEventListener(evtName, (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        verifyDropzone.classList.remove('is-dragover');
+      });
+    });
+    verifyDropzone.addEventListener('drop', (e) => {
+      const files = e.dataTransfer && e.dataTransfer.files;
+      if (files && files.length > 0) {
+        updateSelectedVerifyFile(files[0]);
       }
     });
   }
