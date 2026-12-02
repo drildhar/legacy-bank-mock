@@ -96,6 +96,7 @@ from app.crypto_engine import (
     wrap_private_key_with_kek,
 )
 from app.benchmark import run_full_benchmark_suite
+from app.pdf_signer import sign_pdf_bytes, verify_pdf_bytes
 
 
 # =====================================================================
@@ -129,6 +130,22 @@ def _ensure_user_rsa_keys(user: Dict[str, Any], password: str) -> Tuple[str, str
 def _build_share_aad(share_id: str, owner_id: str, requester_id: str, case_id: str) -> bytes:
     """Build canonical Associated Authenticated Data (AAD) binding a shared snapshot."""
     return f"share:{share_id}:{owner_id}:{requester_id}:{case_id}".encode("utf-8")
+
+
+def _enrich_verification_with_user(ver_result: Dict[str, Any]) -> Dict[str, Any]:
+    """Attach registered Bank Nusantara user metadata matching the signer's RSA fingerprint."""
+    fp = ver_result.get("signer_fingerprint")
+    registered = get_user_by_public_key_fingerprint(fp) if fp else None
+    ver_result["registered_user"] = (
+        {
+            "id": registered["id"],
+            "username": registered["username"],
+            "email": registered["email"],
+        }
+        if registered
+        else None
+    )
+    return ver_result
 
 
 def get_current_session() -> Optional[Dict[str, Any]]:
@@ -1896,6 +1913,10 @@ def create_app() -> Flask:
                 "file_path": f"storage/vault/shared/{share_id}/{att_id}.enc",
                 "enc_filename": enc_filename,
                 "enc_mime_type": enc_mime_type,
+                "is_signed": bool(att.get("is_signed", 0)),
+                "signed_at": att.get("signed_at"),
+                "signature_fingerprint": att.get("signature_fingerprint"),
+                "signature_reason": att.get("signature_reason"),
             })
 
         # 4. Wrap share_key under owner's AES DEK (zero plaintext share_key at rest)
@@ -2041,6 +2062,10 @@ def create_app() -> Flask:
                 "size_bytes": att_meta["plaintext_size"],
                 "plaintext_sha256": att_meta["plaintext_sha256"],
                 "download_url": f"/api/shares/{share_id}/attachments/{att_meta['id']}/download",
+                "is_signed": bool(att_meta.get("is_signed", False)),
+                "signed_at": att_meta.get("signed_at"),
+                "signature_fingerprint": att_meta.get("signature_fingerprint"),
+                "signature_reason": att_meta.get("signature_reason"),
             }
             attachments_list.append(att_summary)
             attachments_by_category[att_meta["category"]] = att_summary
@@ -2132,6 +2157,304 @@ def create_app() -> Flask:
         response.headers["X-Decryption-Cipher"] = "AES-256-GCM-SHARED"
         response.headers["X-SHA256-Verified"] = "true"
         return response
+
+    # -----------------------------------------------------------------
+    # Assignment 3: PDF Digital Signature & Verification API Routes
+    # -----------------------------------------------------------------
+    @app.route("/api/cases/<case_id>/attachments/<attachment_id>/sign", methods=["POST"])
+    @login_required
+    def api_sign_case_attachment(case_id: str, attachment_id: str):
+        """
+        Owner-only PDF digital signing:
+        1. Validates ownership, PDF type, and active RSA-2048 private key in RAM.
+        2. Decrypts the attachment from the AES vault.
+        3. Embeds an ISO 32000-1 detached CMS/PKCS#7 RSA-SHA256 signature via sign_pdf_bytes().
+        4. Re-encrypts the signed PDF across AES-256-CBC, DES-CBC, and RC4 + HMAC-SHA256,
+           atomically overwrites the three vault files on disk, and updates SQLite metadata.
+        """
+        sess = get_current_session()
+        user_id = sess["user_id"]
+        dek_bundle = sess["dek_bundle"]
+
+        case_row = get_case_by_id(case_id, user_id=user_id)
+        if not case_row:
+            return jsonify({"error": "Dispute case not found or access denied"}), 404
+
+        att = get_attachment_by_id(attachment_id, user_id=user_id)
+        if att and att["case_id"] != case_id:
+            att = None
+        if not att:
+            for candidate in get_attachments_by_case(case_id, user_id=user_id):
+                if candidate["category"] == attachment_id or candidate["id"] == attachment_id:
+                    att = candidate
+                    break
+        if not att:
+            return jsonify({"error": "Attachment not found on this dispute case"}), 404
+
+        private_key_pem = sess.get("private_key_pem")
+        if not private_key_pem:
+            return jsonify({
+                "error": (
+                    "No RSA-2048 private key available in your active session. "
+                    "Please generate a keypair via POST /api/auth/keys/generate first."
+                )
+            }), 400
+
+        aad = f"{user_id}:{case_id}".encode("utf-8")
+
+        try:
+            orig_filename, _ = decrypt_field_tri(
+                json.loads(att["enc_original_filename"]), dek_bundle, "aes", aad=aad
+            )
+            orig_mime, _ = decrypt_field_tri(
+                json.loads(att["enc_mime_type"]), dek_bundle, "aes", aad=aad
+            )
+        except Exception as e:
+            return jsonify({"error": f"Failed to decrypt attachment metadata: {str(e)}"}), 500
+
+        if orig_mime.lower().strip() != "application/pdf" and not orig_filename.lower().endswith(".pdf"):
+            return jsonify({
+                "error": f"Only PDF documents can be digitally signed (received '{orig_filename}', MIME '{orig_mime}')."
+            }), 400
+
+        data = request.get_json(silent=True) or {}
+        reason = (data.get("reason") or "").strip() or "Bank Nusantara ATM Dispute Affidavit"
+
+        # Decrypt existing PDF from AES vault
+        aes_vault_file = get_vault_path("aes", att["id"])
+        if not aes_vault_file.exists():
+            return jsonify({"error": "Encrypted AES attachment blob not found on disk"}), 404
+        with open(aes_vault_file, "rb") as f:
+            aes_ct = f.read()
+
+        aes_meta_old = json.loads(att["aes_meta_json"])
+        try:
+            pdf_bytes, _ = decrypt_bytes_single(aes_ct, aes_meta_old, dek_bundle, "aes", aad=aad)
+        except Exception as e:
+            return jsonify({"error": f"Failed to decrypt PDF attachment: {str(e)}"}), 400
+
+        if not pdf_bytes.startswith(b"%PDF-"):
+            return jsonify({"error": "Attachment content is not a valid PDF document"}), 400
+
+        # Sign PDF using ISO 32000-1 incremental update + detached CMS SignedData
+        try:
+            signed_res = sign_pdf_bytes(
+                pdf_bytes=pdf_bytes,
+                private_key_pem=private_key_pem,
+                username=sess["username"],
+                email=sess["email"],
+                reason=reason,
+            )
+        except Exception as e:
+            return jsonify({"error": f"PDF digital signing failed: {str(e)}"}), 400
+
+        signed_pdf_bytes = signed_res["signed_pdf_bytes"]
+        new_plaintext_size = len(signed_pdf_bytes)
+        new_plaintext_sha256 = signed_res["pdf_sha256"]
+
+        # Re-encrypt signed PDF across all 3 ciphers (AES-256-CBC, DES-CBC, RC4-drop768)
+        tri_res = encrypt_bytes_tri(signed_pdf_bytes, dek_bundle, aad=aad)
+        att_id = att["id"]
+
+        # Atomically write temp files and replace vault blobs on disk
+        for c_name, vault_dir in [("aes", VAULT_AES), ("des", VAULT_DES), ("rc4", VAULT_RC4)]:
+            target_path = vault_dir / f"{att_id}.enc"
+            tmp_path = vault_dir / f"{att_id}.enc.tmp.{uuid.uuid4().hex}"
+            with open(tmp_path, "wb") as f:
+                f.write(tri_res[c_name]["ciphertext_bytes"])
+            os.replace(tmp_path, target_path)
+
+        aes_meta = tri_res["aes"]["meta"]
+        des_meta = tri_res["des"]["meta"]
+        rc4_meta = tri_res["rc4"]["meta"]
+        aes_meta["file_path"] = f"storage/vault/aes/{att_id}.enc"
+        des_meta["file_path"] = f"storage/vault/des/{att_id}.enc"
+        rc4_meta["file_path"] = f"storage/vault/rc4/{att_id}.enc"
+
+        update_attachment_signature(
+            attachment_id=att_id,
+            signed_by_user_id=user_id,
+            signature_fingerprint=signed_res["signer_fingerprint"],
+            signed_at=signed_res["signed_at"],
+            signature_reason=reason,
+            plaintext_size=new_plaintext_size,
+            plaintext_sha256=new_plaintext_sha256,
+            aes_iv=aes_meta["iv_b64"],
+            aes_mac=aes_meta["hmac_b64"],
+            aes_size=aes_meta["ciphertext_size"],
+            des_iv=des_meta["iv_b64"],
+            des_mac=des_meta["hmac_b64"],
+            des_size=des_meta["ciphertext_size"],
+            rc4_nonce=rc4_meta["iv_b64"],
+            rc4_mac=rc4_meta["hmac_b64"],
+            rc4_size=rc4_meta["ciphertext_size"],
+            aes_meta_json=json.dumps(aes_meta),
+            des_meta_json=json.dumps(des_meta),
+            rc4_meta_json=json.dumps(rc4_meta),
+        )
+
+        return jsonify({
+            "message": "PDF digitally signed with RSA-2048/SHA-256 and re-encrypted across AES, DES, and RC4.",
+            "attachment_id": att_id,
+            "case_id": case_id,
+            "signature": {
+                "is_signed": True,
+                "signed_by_user_id": user_id,
+                "signer_fingerprint": signed_res["signer_fingerprint"],
+                "signed_at": signed_res["signed_at"],
+                "signature_reason": reason,
+                "byte_range": signed_res["byte_range"],
+                "pdf_sha256": new_plaintext_sha256,
+                "plaintext_size": new_plaintext_size,
+            },
+        }), 200
+
+    @app.route("/api/cases/<case_id>/attachments/<attachment_id>/verify", methods=["GET"])
+    @login_required
+    def api_verify_case_attachment(case_id: str, attachment_id: str):
+        """
+        Owner-only verification of a vaulted PDF attachment decrypted via the
+        requested cipher (?cipher=aes|des|rc4, default aes).
+        """
+        sess = get_current_session()
+        user_id = sess["user_id"]
+        dek_bundle = sess["dek_bundle"]
+        cipher = request.args.get("cipher", "aes").lower().strip()
+
+        case_row = get_case_by_id(case_id, user_id=user_id)
+        if not case_row:
+            return jsonify({"error": "Dispute case not found or access denied"}), 404
+
+        att = get_attachment_by_id(attachment_id, user_id=user_id)
+        if att and att["case_id"] != case_id:
+            att = None
+        if not att:
+            for candidate in get_attachments_by_case(case_id, user_id=user_id):
+                if candidate["category"] == attachment_id or candidate["id"] == attachment_id:
+                    att = candidate
+                    break
+        if not att:
+            return jsonify({"error": "Attachment not found on this dispute case"}), 404
+
+        try:
+            vault_file = get_vault_path(cipher, att["id"])
+        except ValueError as e:
+            return jsonify({"error": str(e)}), 400
+
+        if not vault_file.exists():
+            return jsonify({"error": f"Encrypted file blob not found for cipher '{cipher}'"}), 404
+
+        if cipher in ("aes", "aes-256", "aes-256-cbc"):
+            meta = json.loads(att["aes_meta_json"])
+        elif cipher in ("des", "des-cbc"):
+            meta = json.loads(att["des_meta_json"])
+        elif cipher in ("rc4", "rc4-stream"):
+            meta = json.loads(att["rc4_meta_json"])
+        else:
+            return jsonify({"error": f"Unsupported cipher: {cipher}"}), 400
+
+        with open(vault_file, "rb") as f:
+            ciphertext = f.read()
+
+        aad = f"{user_id}:{case_id}".encode("utf-8")
+        try:
+            pdf_bytes, dec_ms = decrypt_bytes_single(ciphertext, meta, dek_bundle, cipher, aad=aad)
+        except Exception as e:
+            return jsonify({"error": f"Vault decryption failed: {str(e)}"}), 400
+
+        owner_pub_pem = sess.get("public_key_pem")
+        if not owner_pub_pem:
+            db_user = get_user_by_id(user_id)
+            owner_pub_pem = db_user.get("public_key_pem") if db_user else None
+
+        report = verify_pdf_bytes(pdf_bytes, expected_public_key_pem=owner_pub_pem)
+        _enrich_verification_with_user(report)
+        report["cipher_used"] = cipher.upper()
+        report["decryption_time_ms"] = round(dec_ms, 4)
+        report["attachment_id"] = att["id"]
+        report["case_id"] = case_id
+        return jsonify(report), 200
+
+    @app.route("/api/shares/<share_id>/attachments/<attachment_id>/verify", methods=["GET"])
+    @login_required
+    def api_verify_shared_attachment(share_id: str, attachment_id: str):
+        """
+        Requester-only verification of a shared PDF attachment snapshot.
+        Requires APPROVED status and an unlocked share_key in ACTIVE_KEY_SESSIONS.
+        Verifies the PDF signature against the dispute owner's RSA public key from SQLite.
+        """
+        sess = get_current_session()
+        requester_id = sess["user_id"]
+
+        sr = get_share_request_by_id(share_id)
+        if not sr:
+            return jsonify({"error": "Share request not found"}), 404
+        if sr["requester_id"] != requester_id:
+            return jsonify({"error": "Access denied: only the designated requester can verify this shared file"}), 403
+        if sr["status"] != "APPROVED":
+            return jsonify({"error": f"Share access denied (status is '{sr['status']}')"}), 403
+
+        share_key = (sess.get("unlocked_shares") or {}).get(share_id)
+        if not share_key:
+            return jsonify({
+                "error": "Shared case is locked. Please unlock it with the RSA-encrypted share key first."
+            }), 403
+
+        raw_atts_meta = json.loads(sr["shared_attachments_meta_json"] or "[]")
+        att_meta = None
+        for entry in raw_atts_meta:
+            if entry["id"] == attachment_id or entry["category"] == attachment_id:
+                att_meta = entry
+                break
+        if not att_meta:
+            return jsonify({"error": "Shared attachment not found"}), 404
+
+        try:
+            shared_file = get_shared_vault_path(share_id, att_meta["id"])
+        except ValueError as e:
+            return jsonify({"error": str(e)}), 400
+        if not shared_file.exists():
+            return jsonify({"error": "Shared encrypted file blob not found on disk"}), 404
+
+        with open(shared_file, "rb") as f:
+            ciphertext = f.read()
+
+        share_aad = _build_share_aad(share_id, sr["owner_id"], sr["requester_id"], sr["case_id"])
+        try:
+            pdf_bytes = decrypt_shared_bytes((att_meta, ciphertext), share_key, aad=share_aad)
+        except ValueError as e:
+            return jsonify({"error": f"Shared attachment decryption failed: {str(e)}"}), 400
+
+        owner_user = get_user_by_id(sr["owner_id"])
+        owner_pub_pem = owner_user.get("public_key_pem") if owner_user else None
+
+        report = verify_pdf_bytes(pdf_bytes, expected_public_key_pem=owner_pub_pem)
+        _enrich_verification_with_user(report)
+        report["share_id"] = share_id
+        report["attachment_id"] = att_meta["id"]
+        report["owner_username"] = sr["owner_username"]
+        return jsonify(report), 200
+
+    @app.route("/api/signatures/verify-upload", methods=["POST"])
+    @login_required
+    def api_verify_uploaded_pdf():
+        """
+        Standalone PDF signature verifier for any uploaded PDF (multipart/form-data `file`).
+        Returns 200 with the full cryptographic verification report and registered user lookup.
+        """
+        uploaded = request.files.get("file")
+        if not uploaded or not uploaded.filename:
+            return jsonify({"error": "PDF file upload (field 'file') is required"}), 400
+
+        uploaded_bytes = uploaded.read()
+        if not uploaded_bytes:
+            return jsonify({"error": "Uploaded file is empty"}), 400
+
+        report = verify_pdf_bytes(uploaded_bytes)
+        _enrich_verification_with_user(report)
+        report["filename"] = uploaded.filename
+        report["file_size"] = len(uploaded_bytes)
+        return jsonify(report), 200
 
     return app
 
