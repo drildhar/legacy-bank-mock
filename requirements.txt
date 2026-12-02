@@ -5,4 +5,5 @@ Werkzeug>=3.0.0
 reportlab>=4.0.0
 pypdf>=4.0.0
 asn1crypto>=1.5.1
+requests>=2.31.0
 pytest>=8.0.0

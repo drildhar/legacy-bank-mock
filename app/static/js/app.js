@@ -1909,15 +1909,19 @@ async function handleSignPdfSubmit(e) {
     if (res.ok && data.signature) {
       const sig = data.signature;
       const brStr = Array.isArray(sig.byte_range) ? `[${sig.byte_range.join(', ')}]` : '--';
+      const tsa = sig.tsa && sig.tsa.tsa_present
+        ? `${sig.tsa.tsa_authority || 'RFC 3161 TSA'} (${sig.tsa.tsa_gen_time || '--'})`
+        : 'Not embedded';
       if (successCard) {
         successCard.innerHTML = `
           <strong>${svgIcon('shield-check', 'icon-sm')} PDF Signed &amp; Re-Encrypted Across All 3 Cipher Vaults</strong>
           <p>
-            The signed PDF has been re-encrypted into your AES-256-CBC, DES-CBC, and RC4 vaults. Download it from Vault Explorer to verify in Adobe Acrobat Reader or upload it in the <strong>Verify Signature</strong> tab.
+            The signed PDF has been re-encrypted into your AES-256-CBC, DES-CBC, and RC4 vaults. Download it from Vault Explorer to verify in Adobe Acrobat / Foxit or upload it in the <strong>Verify Signature</strong> tab.
           </p>
           <div class="sign-success-meta">
             <span><strong>Fingerprint:</strong> ${escapeHtml(sig.signer_fingerprint || '--')}</span>
             <span><strong>Signed At:</strong> ${escapeHtml(sig.signed_at || '--')}</span>
+            <span><strong>RFC 3161 TSA:</strong> ${escapeHtml(tsa)}</span>
             <span><strong>/ByteRange:</strong> ${escapeHtml(brStr)}</span>
             <span><strong>PDF SHA-256:</strong> ${escapeHtml(sig.pdf_sha256 || '--')}</span>
           </div>
@@ -2038,6 +2042,13 @@ function buildVerificationReportHtml(report, context = {}) {
     ? `[${report.byte_range.join(', ')}]`
     : 'None';
 
+  let tsaText = 'None (self-asserted signing time)';
+  if (report.tsa_present) {
+    tsaText = report.tsa_valid
+      ? `Verified · ${report.tsa_authority || 'RFC 3161 TSA'} · ${report.tsa_gen_time || '--'}`
+      : `INVALID · ${report.tsa_authority || 'RFC 3161 TSA'}`;
+  }
+
   const detailsRows = [
     { label: 'Verification Status', value: `<code>${escapeHtml(status)}</code>` },
     ...(sigCount > 1 ? [{ label: 'Signature Revisions', value: `<strong>${sigCount} incremental signatures verified</strong>` }] : []),
@@ -2045,6 +2056,7 @@ function buildVerificationReportHtml(report, context = {}) {
     { label: 'Signer Email', value: `<code>${escapeHtml(report.signer_email || '--')}</code>` },
     { label: 'RSA-2048 Fingerprint', value: `<code>${escapeHtml(report.signer_fingerprint || '--')}</code>`, stack: true },
     { label: 'Signing Timestamp (UTC)', value: `<code>${escapeHtml(report.signed_at || '--')}</code>` },
+    { label: 'RFC 3161 TSA Token', value: `<code>${escapeHtml(tsaText)}</code>`, stack: true },
     { label: 'Signature Reason', value: `<strong>${escapeHtml(report.reason || '--')}</strong>` },
     { label: 'PDF /ByteRange Offsets', value: `<code>${escapeHtml(byteRangeText)}</code>` }
   ];
@@ -2053,9 +2065,10 @@ function buildVerificationReportHtml(report, context = {}) {
     sigList.forEach(s => {
       const sBr = Array.isArray(s.byte_range) ? `[${s.byte_range.join(', ')}]` : '--';
       const sStatus = String(s.status || (s.valid ? 'VALID' : 'INVALID')).toUpperCase();
+      const sTsa = s.tsa_present ? (s.tsa_valid ? `TSA:${s.tsa_authority || 'OK'}` : 'TSA:INVALID') : 'No-TSA';
       detailsRows.push({
         label: `Signature #${s.index} (${s.signer_cn || 'Unknown'})`,
-        value: `<code>${escapeHtml(sStatus)} · ${escapeHtml(s.signed_at || '--')} · /ByteRange ${escapeHtml(sBr)}</code>`,
+        value: `<code>${escapeHtml(sStatus)} · ${escapeHtml(s.signed_at || '--')} · ${escapeHtml(sTsa)} · /ByteRange ${escapeHtml(sBr)}</code>`,
         stack: true
       });
     });

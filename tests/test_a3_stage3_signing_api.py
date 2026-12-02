@@ -10,6 +10,7 @@ PDF Digital Signing & Verification REST API:
 from __future__ import annotations
 
 import io
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -22,6 +23,8 @@ class TestAssignment3Stage3SigningAPI(unittest.TestCase):
     """End-to-end tests for PDF signing, tri-cipher vault verification, tamper detection, and shared verification."""
 
     def setUp(self):
+        self._prev_tsa_url = os.environ.get("BN_TSA_URL")
+        os.environ["BN_TSA_URL"] = "local"
         self._tmpdir = tempfile.TemporaryDirectory()
         tmp_path = Path(self._tmpdir.name)
 
@@ -59,6 +62,10 @@ class TestAssignment3Stage3SigningAPI(unittest.TestCase):
         self.flask_app.config["TESTING"] = True
 
     def tearDown(self):
+        if self._prev_tsa_url is None:
+            os.environ.pop("BN_TSA_URL", None)
+        else:
+            os.environ["BN_TSA_URL"] = self._prev_tsa_url
         main_mod.ACTIVE_KEY_SESSIONS.clear()
         (
             db.STORAGE_DIR,
@@ -154,6 +161,9 @@ class TestAssignment3Stage3SigningAPI(unittest.TestCase):
         self.assertEqual(len(sig["byte_range"]), 4)
         self.assertTrue(sig["signed_at"])
         self.assertEqual(len(sig["pdf_sha256"]), 64)
+        self.assertIsNotNone(sig.get("tsa"))
+        self.assertTrue(sig["tsa"]["tsa_present"])
+        self.assertTrue(sig["tsa"]["tsa_valid"])
 
         # 6. Case detail endpoint exposes updated signature metadata
         case_after = alice_client.get(f"/api/cases/{case_id}?cipher=aes").get_json()
@@ -179,6 +189,10 @@ class TestAssignment3Stage3SigningAPI(unittest.TestCase):
             self.assertIsNotNone(report["registered_user"])
             self.assertEqual(report["registered_user"]["username"], "alice_owner")
             self.assertEqual(report["registered_user"]["email"], "alice@banknusantara.co.id")
+            self.assertTrue(report["tsa_present"])
+            self.assertTrue(report["tsa_valid"])
+            self.assertIsNotNone(report["tsa_authority"])
+            self.assertIsNotNone(report["tsa_gen_time"])
 
     def test_download_and_standalone_verify_upload_and_tamper_detection(self):
         """

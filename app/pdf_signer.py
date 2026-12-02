@@ -20,17 +20,21 @@ from __future__ import annotations
 import datetime
 import hashlib
 import hmac
+import os
 import re
 from io import BytesIO
 from typing import Any, Dict, List, Optional, Tuple
 
-from asn1crypto import algos, cms, core, x509 as asn1_x509
+import requests
+from asn1crypto import algos, cms, core, tsp, x509 as asn1_x509
 from Crypto.Hash import SHA256
 from Crypto.PublicKey import RSA
 from Crypto.Signature import pkcs1_15
 from cryptography import x509
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.x509.oid import NameOID
+from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from pypdf import PdfReader
 from pypdf.generic import (
     ArrayObject,
@@ -43,10 +47,15 @@ from pypdf.generic import (
 from app.crypto_engine import get_public_key_fingerprint
 
 
-# Reserved hex placeholder length for /Contents <...> (8,192 bytes = 16,384 hex chars)
-SIGNATURE_PLACEHOLDER_BYTES = 8192
+# Reserved hex placeholder length for /Contents <...> (16,384 bytes = 32,768 hex chars)
+# Sized to comfortably hold CMS SignedData + full RFC 3161 TimeStampToken certificate chains.
+SIGNATURE_PLACEHOLDER_BYTES = 16384
 SIGNATURE_PLACEHOLDER_HEX_LEN = SIGNATURE_PLACEHOLDER_BYTES * 2
 BYTERANGE_PLACEHOLDER = b"[0 0000000000 0000000000 0000000000]"
+DEFAULT_TSA_URL = "http://timestamp.digicert.com"
+
+# Process-local RFC 3161 TSA credentials (used when BN_TSA_URL=local or as offline fallback)
+_LOCAL_TSA_CREDS: Optional[Tuple[bytes, bytes]] = None
 
 
 # =====================================================================
@@ -337,7 +346,438 @@ def generate_user_x509_cert(
 
 
 # =====================================================================
-# 2. CMS / PKCS#7 Detached SignedData Builder (PyCryptodome + asn1crypto)
+# 2. RFC 3161 Time Stamping Authority (TSA) Client, Local Issuer & Verifier
+# =====================================================================
+
+_CRYPTO_HASH_ALGS = {
+    "sha256": (hashlib.sha256, hashes.SHA256),
+    "sha384": (hashlib.sha384, hashes.SHA384),
+    "sha512": (hashlib.sha512, hashes.SHA512),
+    "sha1": (hashlib.sha1, hashes.SHA1),
+}
+
+
+def _get_local_tsa_credentials() -> Tuple[bytes, bytes]:
+    """
+    Lazily generate and cache an RSA-2048 keypair and self-signed X.509 v3
+    TSA certificate with critical `id-kp-timeStamping` Extended Key Usage (RFC 3161 §2.3).
+    """
+    global _LOCAL_TSA_CREDS
+    if _LOCAL_TSA_CREDS is not None:
+        return _LOCAL_TSA_CREDS
+
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    public_key = private_key.public_key()
+    now = datetime.datetime.now(datetime.timezone.utc)
+    subject = issuer = x509.Name([
+        x509.NameAttribute(NameOID.COUNTRY_NAME, "ID"),
+        x509.NameAttribute(NameOID.ORGANIZATION_NAME, "Bank Nusantara Customer Vault"),
+        x509.NameAttribute(NameOID.COMMON_NAME, "Bank Nusantara Internal RFC 3161 TSA"),
+    ])
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(issuer)
+        .public_key(public_key)
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(minutes=5))
+        .not_valid_after(now + datetime.timedelta(days=730))
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(
+            x509.KeyUsage(
+                digital_signature=True,
+                content_commitment=False,
+                key_encipherment=False,
+                data_encipherment=False,
+                key_agreement=False,
+                key_cert_sign=False,
+                crl_sign=False,
+                encipher_only=False,
+                decipher_only=False,
+            ),
+            critical=True,
+        )
+        .add_extension(
+            x509.ExtendedKeyUsage([ExtendedKeyUsageOID.TIME_STAMPING]),
+            critical=True,
+        )
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(public_key), critical=False)
+        .sign(private_key=private_key, algorithm=hashes.SHA256())
+    )
+    priv_pem = private_key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    )
+    cert_der = cert.public_bytes(serialization.Encoding.DER)
+    _LOCAL_TSA_CREDS = (priv_pem, cert_der)
+    return _LOCAL_TSA_CREDS
+
+
+def issue_local_rfc3161_timestamp(ts_req_der: bytes) -> bytes:
+    """
+    Process a DER-encoded RFC 3161 `TimeStampReq` and return a DER-encoded
+    `TimeStampResp` signed by the Bank Nusantara internal TSA keypair.
+    """
+    req = tsp.TimeStampReq.load(ts_req_der)
+    msg_imprint = req["message_imprint"]
+    nonce_val = req["nonce"].native
+
+    priv_pem, cert_der = _get_local_tsa_credentials()
+    asn1_cert = asn1_x509.Certificate.load(cert_der)
+    cert_sha256 = hashlib.sha256(cert_der).digest()
+
+    now_utc = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+    serial_num = int.from_bytes(os.urandom(16), "big") >> 1
+
+    tst_info_fields: Dict[str, Any] = {
+        "version": "v1",
+        "policy": "1.3.6.1.4.1.55555.1.1",
+        "message_imprint": msg_imprint,
+        "serial_number": serial_num,
+        "gen_time": now_utc,
+        "tsa": tsp.GeneralName({"directory_name": asn1_cert["tbs_certificate"]["subject"]}),
+    }
+    if nonce_val is not None:
+        tst_info_fields["nonce"] = int(nonce_val)
+
+    tst_info = tsp.TSTInfo(tst_info_fields)
+    tst_info_der = tst_info.dump()
+    tst_info_digest = hashlib.sha256(tst_info_der).digest()
+
+    signing_cert_v2 = tsp.SigningCertificateV2({
+        "certs": [
+            tsp.ESSCertIDv2({
+                "hash_algorithm": algos.DigestAlgorithm({
+                    "algorithm": "sha256",
+                    "parameters": core.Null(),
+                }),
+                "cert_hash": cert_sha256,
+            })
+        ]
+    })
+
+    tsa_signed_attrs = cms.CMSAttributes([
+        cms.CMSAttribute({"type": "content_type", "values": ["tst_info"]}),
+        cms.CMSAttribute({"type": "signing_time", "values": [cms.Time({"utc_time": now_utc})]}),
+        cms.CMSAttribute({"type": "message_digest", "values": [tst_info_digest]}),
+        cms.CMSAttribute({"type": "signing_certificate_v2", "values": [signing_cert_v2]}),
+    ])
+
+    rsa_tsa_priv = RSA.import_key(priv_pem)
+    tsa_sig_bytes = pkcs1_15.new(rsa_tsa_priv).sign(SHA256.new(tsa_signed_attrs.dump()))
+
+    tsa_signer_info = cms.SignerInfo({
+        "version": "v1",
+        "sid": cms.SignerIdentifier({
+            "issuer_and_serial_number": cms.IssuerAndSerialNumber({
+                "issuer": asn1_cert["tbs_certificate"]["issuer"],
+                "serial_number": asn1_cert["tbs_certificate"]["serial_number"],
+            })
+        }),
+        "digest_algorithm": algos.DigestAlgorithm({
+            "algorithm": "sha256",
+            "parameters": core.Null(),
+        }),
+        "signed_attrs": tsa_signed_attrs,
+        "signature_algorithm": algos.SignedDigestAlgorithm({
+            "algorithm": "sha256_rsa",
+            "parameters": core.Null(),
+        }),
+        "signature": tsa_sig_bytes,
+    })
+
+    encap_content = cms.EncapsulatedContentInfo({
+        "content_type": "tst_info",
+        "content": tst_info,
+    })
+
+    tst_signed_data = cms.SignedData({
+        "version": "v3",
+        "digest_algorithms": [
+            algos.DigestAlgorithm({"algorithm": "sha256", "parameters": core.Null()})
+        ],
+        "encap_content_info": encap_content,
+        "certificates": [asn1_cert],
+        "signer_infos": [tsa_signer_info],
+    })
+
+    tst_content_info = cms.ContentInfo({
+        "content_type": "signed_data",
+        "content": tst_signed_data,
+    })
+
+    resp = tsp.TimeStampResp({
+        "status": tsp.PKIStatusInfo({"status": "granted"}),
+        "time_stamp_token": tst_content_info,
+    })
+    return resp.dump()
+
+
+def _verify_cms_signature_with_cert(
+    cert: x509.Certificate,
+    signed_bytes: bytes,
+    signature_bytes: bytes,
+    digest_alg_name: str,
+    sig_alg_name: str,
+) -> None:
+    """Verify an RSA or ECDSA CMS signature using `cryptography`."""
+    if digest_alg_name not in _CRYPTO_HASH_ALGS:
+        raise ValueError(f"Unsupported TSA digest algorithm: {digest_alg_name}")
+    _, hash_cls = _CRYPTO_HASH_ALGS[digest_alg_name]
+    pub_key = cert.public_key()
+
+    if isinstance(pub_key, rsa.RSAPublicKey):
+        if sig_alg_name == "rsassa_pss":
+            pub_key.verify(
+                signature_bytes,
+                signed_bytes,
+                padding.PSS(mgf=padding.MGF1(hash_cls()), salt_length=padding.PSS.MAX_LENGTH),
+                hash_cls(),
+            )
+        else:
+            pub_key.verify(signature_bytes, signed_bytes, padding.PKCS1v15(), hash_cls())
+    elif isinstance(pub_key, ec.EllipticCurvePublicKey):
+        pub_key.verify(signature_bytes, signed_bytes, ec.ECDSA(hash_cls()))
+    else:
+        raise ValueError(f"Unsupported TSA public key type: {type(pub_key).__name__}")
+
+
+def _verify_tsa_token_content_info(
+    tst_ci: cms.ContentInfo,
+    signature_bytes: bytes,
+    expected_nonce: Optional[int] = None,
+) -> Dict[str, Any]:
+    """
+    Cryptographically verify an RFC 3161 `TimeStampToken` (`ContentInfo(SignedData)`
+    encapsulating `TSTInfo`) against the parent signature's `signature_bytes`.
+    """
+    if tst_ci["content_type"].native != "signed_data":
+        raise ValueError("TimeStampToken ContentInfo is not SignedData")
+
+    tst_sd = tst_ci["content"]
+    encap = tst_sd["encap_content_info"]
+    if encap["content_type"].native != "tst_info":
+        raise ValueError(f"TimeStampToken encapContentType is {encap['content_type'].native}, expected tst_info")
+
+    tst_info_der = encap["content"].contents
+    tst_info = tsp.TSTInfo.load(tst_info_der)
+
+    # 1. Verify TSTInfo.messageImprint matches hash(signature_bytes)
+    mi = tst_info["message_imprint"]
+    mi_alg = mi["hash_algorithm"]["algorithm"].native
+    if mi_alg not in _CRYPTO_HASH_ALGS:
+        raise ValueError(f"Unsupported TSA messageImprint hash algorithm: {mi_alg}")
+    hash_fn, _ = _CRYPTO_HASH_ALGS[mi_alg]
+    expected_imprint = hash_fn(signature_bytes).digest()
+    actual_imprint = mi["hashed_message"].native
+    if not hmac.compare_digest(expected_imprint, actual_imprint):
+        raise ValueError("TSA TSTInfo messageImprint does not match signature bytes")
+
+    # 2. Verify nonce if expected
+    if expected_nonce is not None:
+        resp_nonce = tst_info["nonce"].native
+        if resp_nonce != expected_nonce:
+            raise ValueError(f"TSA nonce mismatch (expected {expected_nonce}, got {resp_nonce})")
+
+    # 3. Locate TSA signer certificate & enforce id-kp-timeStamping EKU (RFC 3161 §2.3)
+    tst_signer_infos = tst_sd["signer_infos"]
+    if len(tst_signer_infos) == 0:
+        raise ValueError("TimeStampToken contains no SignerInfo")
+    tst_si = tst_signer_infos[0]
+
+    certs = tst_sd["certificates"]
+    if certs is None or len(certs) == 0:
+        raise ValueError("TimeStampToken contains no embedded TSA certificates")
+
+    matched_asn1_cert: Optional[asn1_x509.Certificate] = None
+    sid = tst_si["sid"]
+    if sid.name == "issuer_and_serial_number":
+        target_issuer = sid.chosen["issuer"].dump()
+        target_serial = sid.chosen["serial_number"].native
+        for c_choice in certs:
+            if c_choice.name == "certificate":
+                cand = c_choice.chosen
+                if (
+                    cand["tbs_certificate"]["issuer"].dump() == target_issuer
+                    and cand["tbs_certificate"]["serial_number"].native == target_serial
+                ):
+                    matched_asn1_cert = cand
+                    break
+    elif sid.name == "subject_key_identifier":
+        target_ski = sid.chosen.native
+        for c_choice in certs:
+            if c_choice.name == "certificate":
+                cand = c_choice.chosen
+                if cand.key_identifier == target_ski:
+                    matched_asn1_cert = cand
+                    break
+
+    if matched_asn1_cert is None:
+        raise ValueError("Unable to locate TSA signing certificate in TimeStampToken")
+
+    tsa_cert = x509.load_der_x509_certificate(matched_asn1_cert.dump())
+    try:
+        eku = tsa_cert.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
+    except x509.ExtensionNotFound as e:
+        raise ValueError("TSA certificate is missing ExtendedKeyUsage extension") from e
+    if ExtendedKeyUsageOID.TIME_STAMPING not in eku:
+        raise ValueError("TSA certificate lacks required id-kp-timeStamping ExtendedKeyUsage")
+
+    # 4. Verify TSA SignerInfo messageDigest over TSTInfo DER + signature over signedAttrs
+    tsa_digest_alg = tst_si["digest_algorithm"]["algorithm"].native
+    if tsa_digest_alg not in _CRYPTO_HASH_ALGS:
+        raise ValueError(f"Unsupported TSA SignerInfo digest algorithm: {tsa_digest_alg}")
+    tsa_hash_fn, _ = _CRYPTO_HASH_ALGS[tsa_digest_alg]
+
+    tsa_signed_attrs = tst_si["signed_attrs"]
+    if tsa_signed_attrs is None or len(tsa_signed_attrs) == 0:
+        raise ValueError("TSA SignerInfo is missing signedAttrs")
+
+    tsa_msg_digest: Optional[bytes] = None
+    for attr in tsa_signed_attrs:
+        if attr["type"].native == "message_digest":
+            tsa_msg_digest = attr["values"][0].native
+            break
+    if tsa_msg_digest is None:
+        raise ValueError("TSA signedAttrs is missing messageDigest")
+    if not hmac.compare_digest(tsa_hash_fn(tst_info_der).digest(), tsa_msg_digest):
+        raise ValueError("TSA signedAttrs messageDigest does not match TSTInfo")
+
+    tsa_sig_alg = tst_si["signature_algorithm"]["algorithm"].native
+    tsa_sig_bytes = tst_si["signature"].native
+    try:
+        _verify_cms_signature_with_cert(
+            cert=tsa_cert,
+            signed_bytes=tsa_signed_attrs.untag().dump(),
+            signature_bytes=tsa_sig_bytes,
+            digest_alg_name=tsa_digest_alg,
+            sig_alg_name=tsa_sig_alg,
+        )
+    except InvalidSignature as e:
+        raise ValueError("Cryptographic TSA signature verification failed") from e
+
+    gen_time = tst_info["gen_time"].native
+    gen_time_iso = (
+        gen_time.astimezone(datetime.timezone.utc).isoformat()
+        if isinstance(gen_time, datetime.datetime)
+        else str(gen_time)
+    )
+    cn_attrs = tsa_cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
+    org_attrs = tsa_cert.subject.get_attributes_for_oid(NameOID.ORGANIZATION_NAME)
+    tsa_authority = cn_attrs[0].value if cn_attrs else (org_attrs[0].value if org_attrs else "Unknown TSA")
+
+    return {
+        "tsa_valid": True,
+        "tsa_gen_time": gen_time_iso,
+        "tsa_authority": str(tsa_authority),
+        "tsa_serial": str(tst_info["serial_number"].native),
+    }
+
+
+def request_rfc3161_timestamp(
+    signature_bytes: bytes,
+    tsa_url: Optional[str] = None,
+    tsa_fallback: bool = True,
+    tsa_timeout: float = 5.0,
+) -> Tuple[Optional[cms.ContentInfo], Dict[str, Any]]:
+    """
+    Request a verified RFC 3161 `TimeStampToken` for `SHA256(signature_bytes)`.
+
+    - When `tsa_url` is None, reads `BN_TSA_URL` env var (defaults to DigiCert RFC 3161 TSA).
+    - `tsa_url="local"` uses the built-in Bank Nusantara RFC 3161 TSA authority.
+    - `tsa_url="none"` disables timestamping.
+    - If a remote TSA request fails and `tsa_fallback=True`, falls back cleanly to local TSA.
+    """
+    effective_url = tsa_url if tsa_url is not None else os.environ.get("BN_TSA_URL", DEFAULT_TSA_URL)
+    effective_url = (effective_url or "").strip()
+
+    if effective_url.lower() in ("", "none", "off", "disabled"):
+        return None, {
+            "tsa_present": False,
+            "tsa_valid": None,
+            "tsa_gen_time": None,
+            "tsa_authority": None,
+            "tsa_serial": None,
+            "tsa_source": "disabled",
+        }
+
+    nonce = int.from_bytes(os.urandom(8), "big")
+    ts_imprint = hashlib.sha256(signature_bytes).digest()
+    req = tsp.TimeStampReq({
+        "version": "v1",
+        "message_imprint": tsp.MessageImprint({
+            "hash_algorithm": algos.DigestAlgorithm({"algorithm": "sha256", "parameters": core.Null()}),
+            "hashed_message": ts_imprint,
+        }),
+        "nonce": nonce,
+        "cert_req": True,
+    })
+    req_der = req.dump()
+
+    source_label = effective_url
+    resp_der: bytes
+    if effective_url.lower() == "local":
+        resp_der = issue_local_rfc3161_timestamp(req_der)
+        source_label = "local-bank-tsa"
+    else:
+        try:
+            resp = requests.post(
+                effective_url,
+                data=req_der,
+                headers={
+                    "Content-Type": "application/timestamp-query",
+                    "Accept": "application/timestamp-reply",
+                },
+                timeout=tsa_timeout,
+            )
+            resp.raise_for_status()
+            resp_der = resp.content
+        except Exception:
+            if not tsa_fallback:
+                raise
+            resp_der = issue_local_rfc3161_timestamp(req_der)
+            source_label = "local-bank-tsa (fallback)"
+
+    try:
+        ts_resp = tsp.TimeStampResp.load(resp_der)
+        pki_status = ts_resp["status"]["status"].native
+        if pki_status not in ("granted", "granted_with_mods"):
+            raise ValueError(f"TSA rejected timestamp request with status '{pki_status}'")
+        tst_ci = ts_resp["time_stamp_token"]
+        if tst_ci is None:
+            raise ValueError("TSA response missing timeStampToken")
+        verified_meta = _verify_tsa_token_content_info(
+            tst_ci=tst_ci,
+            signature_bytes=signature_bytes,
+            expected_nonce=nonce,
+        )
+    except Exception:
+        if effective_url.lower() != "local" and tsa_fallback:
+            resp_der = issue_local_rfc3161_timestamp(req_der)
+            ts_resp = tsp.TimeStampResp.load(resp_der)
+            tst_ci = ts_resp["time_stamp_token"]
+            verified_meta = _verify_tsa_token_content_info(
+                tst_ci=tst_ci,
+                signature_bytes=signature_bytes,
+                expected_nonce=nonce,
+            )
+            source_label = "local-bank-tsa (fallback)"
+        else:
+            raise
+
+    return tst_ci, {
+        "tsa_present": True,
+        "tsa_valid": True,
+        "tsa_gen_time": verified_meta["tsa_gen_time"],
+        "tsa_authority": verified_meta["tsa_authority"],
+        "tsa_serial": verified_meta["tsa_serial"],
+        "tsa_source": source_label,
+    }
+
+
+# =====================================================================
+# 3. CMS / PKCS#7 Detached SignedData Builder (PyCryptodome + asn1crypto)
 # =====================================================================
 
 def _build_detached_cms_signed_data(
@@ -345,10 +785,14 @@ def _build_detached_cms_signed_data(
     private_key_pem: bytes,
     cert_der: bytes,
     signing_time: datetime.datetime,
-) -> bytes:
+    tsa_url: Optional[str] = None,
+    tsa_fallback: bool = True,
+    tsa_timeout: float = 5.0,
+) -> Tuple[bytes, Dict[str, Any]]:
     """
     Construct a DER-encoded RFC 5652 CMS/PKCS#7 `ContentInfo(SignedData)`
-    detached signature compatible with Adobe Acrobat (`adbe.pkcs7.detached`).
+    detached signature compatible with Adobe Acrobat / Foxit (`adbe.pkcs7.detached`),
+    optionally embedding an RFC 3161 `signatureTimeStampToken` in `unsignedAttrs`.
 
     - Computes RSASSA-PKCS1-v1_5 + SHA-256 signature using PyCryptodome over
       the canonical DER SET OF encoding (tag 0x31) of `signedAttrs`.
@@ -377,7 +821,14 @@ def _build_detached_cms_signed_data(
     attrs_hash = SHA256.new(attrs_der_set)
     signature_bytes = pkcs1_15.new(rsa_priv_key).sign(attrs_hash)
 
-    signer_info = cms.SignerInfo({
+    tst_ci, tsa_meta = request_rfc3161_timestamp(
+        signature_bytes=signature_bytes,
+        tsa_url=tsa_url,
+        tsa_fallback=tsa_fallback,
+        tsa_timeout=tsa_timeout,
+    )
+
+    signer_info_fields: Dict[str, Any] = {
         "version": "v1",
         "sid": cms.SignerIdentifier({
             "issuer_and_serial_number": cms.IssuerAndSerialNumber({
@@ -395,7 +846,16 @@ def _build_detached_cms_signed_data(
             "parameters": core.Null(),
         }),
         "signature": signature_bytes,
-    })
+    }
+    if tst_ci is not None:
+        signer_info_fields["unsigned_attrs"] = cms.CMSAttributes([
+            cms.CMSAttribute({
+                "type": "signature_time_stamp_token",
+                "values": [tst_ci],
+            })
+        ])
+
+    signer_info = cms.SignerInfo(signer_info_fields)
 
     signed_data = cms.SignedData({
         "version": "v1",
@@ -416,11 +876,11 @@ def _build_detached_cms_signed_data(
         "content_type": "signed_data",
         "content": signed_data,
     })
-    return content_info.dump()
+    return content_info.dump(), tsa_meta
 
 
 # =====================================================================
-# 3. ISO 32000-1 PDF Incremental Update Signing Engine
+# 4. ISO 32000-1 PDF Incremental Update Signing Engine
 # =====================================================================
 
 def sign_pdf_bytes(
@@ -429,6 +889,9 @@ def sign_pdf_bytes(
     username: str,
     email: str,
     reason: str = "Bank Nusantara ATM Dispute Affidavit",
+    tsa_url: Optional[str] = None,
+    tsa_fallback: bool = True,
+    tsa_timeout: float = 5.0,
 ) -> Dict[str, Any]:
     """
     Embeds an ISO 32000-1 detached PKCS#7/CMS digital signature (`/Adobe.PPKLite` /
@@ -688,12 +1151,15 @@ def sign_pdf_bytes(
     hasher.update(bytes(buf[offset2 : offset2 + length2]))
     pdf_digest = hasher.digest()
 
-    # 8. Sign digest & construct DER CMS SignedData
-    cms_der = _build_detached_cms_signed_data(
+    # 8. Sign digest & construct DER CMS SignedData (with RFC 3161 TSA token)
+    cms_der, tsa_meta = _build_detached_cms_signed_data(
         pdf_digest=pdf_digest,
         private_key_pem=priv_pem_bytes,
         cert_der=cert_der,
         signing_time=now_utc,
+        tsa_url=tsa_url,
+        tsa_fallback=tsa_fallback,
+        tsa_timeout=tsa_timeout,
     )
     cms_hex = cms_der.hex().encode("ascii")
     if len(cms_hex) > SIGNATURE_PLACEHOLDER_HEX_LEN:
@@ -713,6 +1179,7 @@ def sign_pdf_bytes(
         "signed_at": signed_at_iso,
         "byte_range": [offset1, length1, offset2, length2],
         "pdf_sha256": pdf_sha256,
+        "tsa": tsa_meta,
     }
 
 
@@ -863,6 +1330,11 @@ def _verify_single_signature(
         "byte_range": byte_range,
         "covers_whole_file": (o1 == 0 and o2 + l2 == total_len),
         "matches_expected_owner": None,
+        "tsa_present": False,
+        "tsa_valid": None,
+        "tsa_gen_time": None,
+        "tsa_authority": None,
+        "tsa_serial": None,
         "error": None,
     }
 
@@ -1048,6 +1520,31 @@ def _verify_single_signature(
         rep["error"] = "Cryptographic RSA signature verification failed"
         return rep
 
+    # Verify RFC 3161 signatureTimeStampToken in unsignedAttrs when present
+    unsigned_attrs = signer_info["unsigned_attrs"]
+    if unsigned_attrs is not None and len(unsigned_attrs) > 0:
+        for attr in unsigned_attrs:
+            if attr["type"].native == "signature_time_stamp_token" and len(attr["values"]) > 0:
+                rep["tsa_present"] = True
+                try:
+                    raw_tst = attr["values"][0]
+                    tst_ci = (
+                        raw_tst
+                        if isinstance(raw_tst, cms.ContentInfo)
+                        else cms.ContentInfo.load(raw_tst.dump(), strict=False)
+                    )
+                    tsa_info = _verify_tsa_token_content_info(tst_ci, signature_bytes)
+                    rep["tsa_valid"] = True
+                    rep["tsa_gen_time"] = tsa_info["tsa_gen_time"]
+                    rep["tsa_authority"] = tsa_info["tsa_authority"]
+                    rep["tsa_serial"] = tsa_info["tsa_serial"]
+                except Exception as e:
+                    rep["tsa_valid"] = False
+                    rep["status"] = "INVALID_TIMESTAMP"
+                    rep["error"] = f"RFC 3161 timestamp verification failed: {e}"
+                    return rep
+                break
+
     rep["valid"] = True
     rep["status"] = "VALID"
     rep["error"] = None
@@ -1104,6 +1601,11 @@ def verify_pdf_bytes(
         "reason": None,
         "byte_range": None,
         "matches_expected_owner": None,
+        "tsa_present": False,
+        "tsa_valid": None,
+        "tsa_gen_time": None,
+        "tsa_authority": None,
+        "tsa_serial": None,
         "signature_count": 0,
         "signatures": [],
         "error": None,
@@ -1192,6 +1694,11 @@ def verify_pdf_bytes(
     result["reason"] = latest["reason"]
     result["byte_range"] = latest["byte_range"]
     result["matches_expected_owner"] = latest["matches_expected_owner"]
+    result["tsa_present"] = latest["tsa_present"]
+    result["tsa_valid"] = latest["tsa_valid"]
+    result["tsa_gen_time"] = latest["tsa_gen_time"]
+    result["tsa_authority"] = latest["tsa_authority"]
+    result["tsa_serial"] = latest["tsa_serial"]
 
     # If any signature in the chain failed verification, fail the document overall
     for rep in sig_reports:

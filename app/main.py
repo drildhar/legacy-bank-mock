@@ -374,10 +374,12 @@ def generate_synthetic_pdf(
         pdf_bytes = buf.getvalue()
 
     except Exception:
-        # Fallback minimal valid PDF structure with exact dynamic xref offsets
+        # Fallback minimal valid PDF structure with exact dynamic xref offsets and
+        # an ISO 32000-1 §14.5 /PieceInfo padding stream (no giant comment lines).
         stream_body = b"BT /F1 12 Tf 72 712 Td (BANK STATEMENT DISPUTE MUTASI REKENING) Tj ET"
-        objs = [
-            b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+        target_size = 350 * 1024
+        base_objs = [
+            b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R /PieceInfo << /BankNusantara << /Private 5 0 R >> >> >>\nendobj\n",
             b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
             b"3 0 obj\n<< /Type /Page /Parent 2 0 R /Resources <<>> /MediaBox [0 0 612 792] /Contents 4 0 R >>\nendobj\n",
             (
@@ -386,12 +388,16 @@ def generate_synthetic_pdf(
                 + b"\nendstream\nendobj\n"
             ),
         ]
-        target_size = 350 * 1024
-        base_overhead = len(b"%PDF-1.4\n") + sum(len(o) for o in objs) + 180
-        pad_len = max(0, target_size - base_overhead)
-        header = b"%PDF-1.4\n"
-        if pad_len > 0:
-            header += b"% STREAM-PADDING: " + (b"Z" * pad_len) + b"\n"
+        header = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n"
+        fixed_len = len(header) + sum(len(o) for o in base_objs) + 260
+        pad_len = max(64, target_size - fixed_len)
+        pad_bytes = b"Z" * pad_len
+        pad_obj = (
+            f"5 0 obj\n<< /Length {len(pad_bytes)} >>\nstream\n".encode("ascii")
+            + pad_bytes
+            + b"\nendstream\nendobj\n"
+        )
+        objs = base_objs + [pad_obj]
 
         fallback_buf = bytearray(header)
         offsets = []
@@ -2261,6 +2267,9 @@ def create_app() -> Flask:
 
         data = request.get_json(silent=True) or {}
         reason = (data.get("reason") or "").strip() or "Bank Nusantara ATM Dispute Affidavit"
+        tsa_url = data.get("tsa_url")
+        if isinstance(tsa_url, str):
+            tsa_url = tsa_url.strip() or None
 
         # Decrypt existing PDF from AES vault
         aes_vault_file = get_vault_path("aes", att["id"])
@@ -2278,7 +2287,7 @@ def create_app() -> Flask:
         if not pdf_bytes.startswith(b"%PDF-"):
             return jsonify({"error": "Attachment content is not a valid PDF document"}), 400
 
-        # Sign PDF using ISO 32000-1 incremental update + detached CMS SignedData
+        # Sign PDF using ISO 32000-1 incremental update + detached CMS SignedData + RFC 3161 TSA
         try:
             signed_res = sign_pdf_bytes(
                 pdf_bytes=pdf_bytes,
@@ -2286,6 +2295,7 @@ def create_app() -> Flask:
                 username=sess["username"],
                 email=sess["email"],
                 reason=reason,
+                tsa_url=tsa_url,
             )
         except Exception as e:
             return jsonify({"error": f"PDF digital signing failed: {str(e)}"}), 400
@@ -2348,6 +2358,7 @@ def create_app() -> Flask:
                 "byte_range": signed_res["byte_range"],
                 "pdf_sha256": new_plaintext_sha256,
                 "plaintext_size": new_plaintext_size,
+                "tsa": signed_res.get("tsa"),
             },
         }), 200
 

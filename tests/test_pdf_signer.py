@@ -6,10 +6,14 @@ ISO 32000-1 PDF Digital Signature & Verification Engine (`app/pdf_signer.py`).
 from __future__ import annotations
 
 import hashlib
+import os
 import re
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from io import BytesIO
 
+from asn1crypto import cms
 from cryptography import x509
 from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.x509.oid import NameOID
@@ -19,6 +23,7 @@ from app.crypto_engine import generate_rsa_keypair, get_public_key_fingerprint
 from app.main import generate_synthetic_pdf
 from app.pdf_signer import (
     generate_user_x509_cert,
+    issue_local_rfc3161_timestamp,
     sign_pdf_bytes,
     verify_pdf_bytes,
 )
@@ -96,10 +101,19 @@ class TestPDFSignerEngine(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
+        cls._prev_tsa_url = os.environ.get("BN_TSA_URL")
+        os.environ["BN_TSA_URL"] = "local"
         cls.alice_pub_pem, cls.alice_priv_pem = generate_rsa_keypair(bits=2048)
         cls.bob_pub_pem, cls.bob_priv_pem = generate_rsa_keypair(bits=2048)
         cls.alice_fp = get_public_key_fingerprint(cls.alice_pub_pem)
         cls.minimal_pdf = _make_minimal_valid_pdf()
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls._prev_tsa_url is None:
+            os.environ.pop("BN_TSA_URL", None)
+        else:
+            os.environ["BN_TSA_URL"] = cls._prev_tsa_url
 
     def test_generate_user_x509_cert_attributes_and_key_usage(self):
         cert_der = generate_user_x509_cert(
@@ -250,6 +264,20 @@ class TestPDFSignerEngine(unittest.TestCase):
         self.assertFalse(ver["valid"])
         self.assertEqual(ver["status"], "UNSIGNED")
 
+    def _flip_rsa_signature_hex_byte(self, pdf_bytes: bytes, contents_start: int, contents_end: int) -> bytes:
+        """Locate the signer's RSA signature hex bytes inside `/Contents` and flip one nibble."""
+        tampered = bytearray(pdf_bytes)
+        cms_hex_region = bytes(tampered[contents_start:contents_end]).rstrip(b"0")
+        if len(cms_hex_region) % 2 == 1:
+            cms_hex_region += b"0"
+        ci = cms.ContentInfo.load(bytes.fromhex(cms_hex_region.decode("ascii")), strict=False)
+        sig_hex = ci["content"]["signer_infos"][0]["signature"].native.hex().encode("ascii")
+        rel_idx = cms_hex_region.find(sig_hex)
+        self.assertGreaterEqual(rel_idx, 0)
+        flip_at = contents_start + rel_idx + 8
+        tampered[flip_at] = ord("a") if tampered[flip_at] != ord("a") else ord("b")
+        return bytes(tampered)
+
     def test_tampered_cms_signature_fails_verification(self):
         signed = sign_pdf_bytes(
             self.minimal_pdf,
@@ -257,18 +285,13 @@ class TestPDFSignerEngine(unittest.TestCase):
             username="alice_nasabah",
             email="alice@banknusantara.co.id",
         )
-        tampered = bytearray(signed["signed_pdf_bytes"])
-        # Flip a hex digit inside the RSA signature bytes near the end of the CMS DER
-        contents_start = tampered.find(b"/Contents <") + len(b"/Contents <")
-        # Find the last non-zero hex byte inside /Contents (inside the RSA signature)
-        br = signed["byte_range"]
-        contents_end = br[2] - 1
-        cms_hex_region = tampered[contents_start:contents_end]
-        last_nonzero = len(cms_hex_region.rstrip(b"0")) - 4
-        flip_at = contents_start + last_nonzero
-        tampered[flip_at] = ord("a") if tampered[flip_at] != ord("a") else ord("b")
+        contents_start = signed["signed_pdf_bytes"].find(b"/Contents <") + len(b"/Contents <")
+        contents_end = signed["byte_range"][2] - 1
+        tampered = self._flip_rsa_signature_hex_byte(
+            signed["signed_pdf_bytes"], contents_start, contents_end
+        )
 
-        ver = verify_pdf_bytes(bytes(tampered))
+        ver = verify_pdf_bytes(tampered)
         self.assertFalse(ver["valid"])
         self.assertTrue(ver["has_signature"])
         self.assertEqual(ver["status"], "INVALID_SIGNATURE")
@@ -332,15 +355,12 @@ class TestPDFSignerEngine(unittest.TestCase):
 
         # Tampering inside Signature #1's CMS signature must fail even if Signature #2 is intact on top
         s1_len = len(s1["signed_pdf_bytes"])
-        tampered_early = bytearray(s1["signed_pdf_bytes"])
-        c_start = tampered_early.find(b"/Contents <") + len(b"/Contents <")
+        c_start = s1["signed_pdf_bytes"].find(b"/Contents <") + len(b"/Contents <")
         c_end = s1["byte_range"][2] - 1
-        cms_region = tampered_early[c_start:c_end]
-        flip_pos = c_start + len(cms_region.rstrip(b"0")) - 4
-        tampered_early[flip_pos] = ord("a") if tampered_early[flip_pos] != ord("a") else ord("b")
+        tampered_early = self._flip_rsa_signature_hex_byte(s1["signed_pdf_bytes"], c_start, c_end)
 
         re_signed = sign_pdf_bytes(
-            bytes(tampered_early),
+            tampered_early,
             self.bob_priv_pem.encode("utf-8"),
             username="bob_auditor",
             email="bob@banknusantara.co.id",
@@ -490,6 +510,100 @@ class TestPDFSignerEngine(unittest.TestCase):
         ver = verify_pdf_bytes(rev2_pdf, expected_public_key_pem=self.bob_pub_pem.encode("utf-8"))
         self.assertTrue(ver["valid"], ver)
         self.assertEqual(ver["signature_count"], 2)
+
+    def test_rfc3161_http_tsa_server_fallback_and_tamper_detection(self):
+        """
+        Verify RFC 3161 TimeStampToken embedding & verification:
+          1. Local HTTP RFC 3161 TSA server returns valid TimeStampResp over HTTP.
+          2. Tampering inside the embedded TimeStampToken triggers INVALID_TIMESTAMP.
+          3. Unreachable remote TSA falls back cleanly when tsa_fallback=True, and raises when False.
+        """
+        received_requests = []
+
+        class _TSAHandler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", 0))
+                req_body = self.rfile.read(length)
+                received_requests.append((self.headers.get("Content-Type"), len(req_body)))
+                resp_der = issue_local_rfc3161_timestamp(req_body)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/timestamp-reply")
+                self.send_header("Content-Length", str(len(resp_der)))
+                self.end_headers()
+                self.wfile.write(resp_der)
+
+            def log_message(self, format, *args):
+                return
+
+        server = HTTPServer(("127.0.0.1", 0), _TSAHandler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            signed = sign_pdf_bytes(
+                self.minimal_pdf,
+                self.alice_priv_pem.encode("utf-8"),
+                username="alice_nasabah",
+                email="alice@banknusantara.co.id",
+                reason="HTTP TSA Test",
+                tsa_url=f"http://127.0.0.1:{port}/tsa",
+                tsa_fallback=False,
+            )
+            self.assertEqual(len(received_requests), 1)
+            self.assertEqual(received_requests[0][0], "application/timestamp-query")
+            self.assertTrue(signed["tsa"]["tsa_present"])
+            self.assertTrue(signed["tsa"]["tsa_valid"])
+            self.assertIn("Bank Nusantara Internal RFC 3161 TSA", signed["tsa"]["tsa_authority"])
+
+            ver = verify_pdf_bytes(signed["signed_pdf_bytes"], self.alice_pub_pem.encode("utf-8"))
+            self.assertTrue(ver["valid"], ver)
+            self.assertTrue(ver["tsa_present"])
+            self.assertTrue(ver["tsa_valid"])
+            self.assertIsNotNone(ver["tsa_gen_time"])
+            self.assertIsNotNone(ver["tsa_serial"])
+
+            # Tamper with the TSA signature bytes at the tail of unsigned_attrs
+            tampered = bytearray(signed["signed_pdf_bytes"])
+            c_start = tampered.find(b"/Contents <") + len(b"/Contents <")
+            c_end = signed["byte_range"][2] - 1
+            cms_hex = bytes(tampered[c_start:c_end]).rstrip(b"0")
+            flip_pos = c_start + len(cms_hex) - 8
+            tampered[flip_pos] = ord("a") if tampered[flip_pos] != ord("a") else ord("b")
+
+            ver_bad_tsa = verify_pdf_bytes(bytes(tampered))
+            self.assertFalse(ver_bad_tsa["valid"])
+            self.assertTrue(ver_bad_tsa["tsa_present"])
+            self.assertFalse(ver_bad_tsa["tsa_valid"])
+            self.assertEqual(ver_bad_tsa["status"], "INVALID_TIMESTAMP")
+
+            # Unreachable TSA falls back cleanly when tsa_fallback=True
+            fb_signed = sign_pdf_bytes(
+                self.minimal_pdf,
+                self.alice_priv_pem.encode("utf-8"),
+                username="alice_nasabah",
+                email="alice@banknusantara.co.id",
+                tsa_url="http://127.0.0.1:1/unreachable-tsa",
+                tsa_fallback=True,
+                tsa_timeout=0.5,
+            )
+            self.assertTrue(fb_signed["tsa"]["tsa_present"])
+            self.assertIn("fallback", fb_signed["tsa"]["tsa_source"])
+            self.assertTrue(verify_pdf_bytes(fb_signed["signed_pdf_bytes"])["valid"])
+
+            # Unreachable TSA raises when tsa_fallback=False
+            with self.assertRaises(Exception):
+                sign_pdf_bytes(
+                    self.minimal_pdf,
+                    self.alice_priv_pem.encode("utf-8"),
+                    username="alice_nasabah",
+                    email="alice@banknusantara.co.id",
+                    tsa_url="http://127.0.0.1:1/unreachable-tsa",
+                    tsa_fallback=False,
+                    tsa_timeout=0.5,
+                )
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 if __name__ == "__main__":
