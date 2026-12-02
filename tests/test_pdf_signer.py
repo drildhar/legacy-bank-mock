@@ -6,6 +6,7 @@ ISO 32000-1 PDF Digital Signature & Verification Engine (`app/pdf_signer.py`).
 from __future__ import annotations
 
 import hashlib
+import re
 import unittest
 from io import BytesIO
 
@@ -30,7 +31,7 @@ def _make_minimal_valid_pdf() -> bytes:
         b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
         b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
         b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>\nendobj\n",
-        b"4 0 obj\n<< /Length 44 >>\nstream\nBT /F1 12 Tf 72 720 Td (ATM Dispute Doc) Tj ET\nendstream\nendobj\n",
+        b"4 0 obj\n<< /Length 46 >>\nstream\nBT /F1 12 Tf 72 720 Td (ATM Dispute Doc) Tj ET\nendstream\nendobj\n",
     ]
 
     buf = bytearray(header)
@@ -41,9 +42,9 @@ def _make_minimal_valid_pdf() -> bytes:
 
     xref_offset = len(buf)
     buf.extend(f"xref\n0 {len(objects) + 1}\n".encode("ascii"))
-    buf.extend(b"0000000000 65535 f \r\n")
+    buf.extend(b"0000000000 65535 f\r\n")
     for off in offsets:
-        buf.extend(f"{off:010d} 00000 n \r\n".encode("ascii"))
+        buf.extend(f"{off:010d} 00000 n\r\n".encode("ascii"))
 
     buf.extend(
         f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n".encode("ascii")
@@ -382,6 +383,113 @@ class TestPDFSignerEngine(unittest.TestCase):
         self.assertTrue(ver_rl["valid"], ver_rl)
         self.assertEqual(ver_rl["signature_count"], 3)
         self.assertEqual(len(PdfReader(BytesIO(cur_rl)).pages), 1)
+
+    def _assert_all_classic_xref_entries_20_bytes_and_valid(self, pdf_bytes: bytes) -> None:
+        """
+        Verify ISO 32000-1 §7.5.4 & §7.5.5 strict invariants across every classic xref
+        section in `pdf_bytes`:
+          1. Every `startxref <offset>` immediately precedes `%%EOF` (no padding gap).
+          2. Every classic xref table entry is strictly 20 bytes (including 2-byte EOL).
+          3. Every in-use (`n`) entry's byte offset points exactly to `<obj_num> <gen> obj`.
+        """
+        eof_matches = list(re.finditer(rb"%%EOF", pdf_bytes))
+        self.assertGreaterEqual(len(eof_matches), 1)
+        for m in eof_matches:
+            tail = pdf_bytes[max(0, m.start() - 64) : m.start()]
+            self.assertRegex(
+                tail,
+                rb"startxref\r?\n\d+\r?\n$",
+                f"Expected startxref immediately before %%EOF, found: {tail!r}",
+            )
+
+        for sx_match in re.finditer(rb"startxref\r?\n(\d+)\r?\n", pdf_bytes):
+            xref_off = int(sx_match.group(1))
+            if not pdf_bytes[xref_off : xref_off + 4] == b"xref":
+                continue  # PDF 1.5+ XRef stream
+            pos = xref_off + 4
+            while pos < len(pdf_bytes) and pdf_bytes[pos : pos + 1] in (b"\r", b"\n", b" "):
+                pos += 1
+            while not pdf_bytes[pos : pos + 7] == b"trailer":
+                nl_idx = pdf_bytes.find(b"\n", pos)
+                self.assertNotEqual(nl_idx, -1)
+                header_line = pdf_bytes[pos:nl_idx].strip().decode("ascii")
+                start_obj, count = map(int, header_line.split())
+                pos = nl_idx + 1
+                for idx in range(count):
+                    entry = pdf_bytes[pos : pos + 20]
+                    self.assertEqual(len(entry), 20, f"XRef entry not 20 bytes: {entry!r}")
+                    self.assertRegex(
+                        entry,
+                        rb"^\d{10} \d{5} [nf](?:\r\n| \n| \r)$",
+                        f"Non-ISO-32000-1 20-byte xref entry: {entry!r}",
+                    )
+                    offset = int(entry[0:10])
+                    gen = int(entry[11:16])
+                    flag = entry[17:18]
+                    if flag == b"n":
+                        obj_num = start_obj + idx
+                        expected_hdr = f"{obj_num} {gen} obj".encode("ascii")
+                        self.assertTrue(
+                            pdf_bytes[offset : offset + len(expected_hdr)] == expected_hdr,
+                            f"XRef offset {offset} for obj {obj_num} {gen} pointed to "
+                            f"{pdf_bytes[offset : offset + 24]!r}",
+                        )
+                    pos += 20
+                while pos < len(pdf_bytes) and pdf_bytes[pos : pos + 1] in (b"\r", b"\n"):
+                    pos += 1
+
+    def test_iso32000_xref_20byte_entries_and_clean_synthetic_pdf_padding(self):
+        """
+        Regression test for Adobe Acrobat compatibility:
+        - Synthetic PDF padding must NOT sit between startxref and %%EOF.
+        - Every classic xref table entry (base + Rev.1 + Rev.2) must be exact 20 bytes
+          with exact object offsets.
+        - Rev.1 allocates an indirect /AcroForm so Rev.2 leaves /Root untouched.
+        """
+        rl_pdf, _, _ = generate_synthetic_pdf(
+            "Budi Santoso", "1029384756", "Rp 2.500.000", "STAN8841", "ATM-JKT-042"
+        )
+        # Base synthetic PDF must be ~350 KB and parse cleanly with stock pypdf (no hack)
+        self.assertGreaterEqual(len(rl_pdf), 340 * 1024)
+        base_reader = PdfReader(BytesIO(rl_pdf))
+        self.assertEqual(len(base_reader.pages), 1)
+        self._assert_all_classic_xref_entries_20_bytes_and_valid(rl_pdf)
+
+        # Sign Rev. 1
+        s1 = sign_pdf_bytes(
+            rl_pdf,
+            self.alice_priv_pem.encode("utf-8"),
+            username="alice_nasabah",
+            email="alice@banknusantara.co.id",
+            reason="Rev 1",
+        )
+        rev1_pdf = s1["signed_pdf_bytes"]
+        self._assert_all_classic_xref_entries_20_bytes_and_valid(rev1_pdf)
+
+        # Confirm /AcroForm is an indirect object after Rev. 1
+        r1 = PdfReader(BytesIO(rev1_pdf))
+        root1 = r1.trailer["/Root"].get_object()
+        self.assertTrue(hasattr(root1.raw_get("/AcroForm"), "idnum"))
+
+        # Sign Rev. 2
+        s2 = sign_pdf_bytes(
+            rev1_pdf,
+            self.bob_priv_pem.encode("utf-8"),
+            username="bob_auditor",
+            email="bob@banknusantara.co.id",
+            reason="Rev 2",
+        )
+        rev2_pdf = s2["signed_pdf_bytes"]
+        self._assert_all_classic_xref_entries_20_bytes_and_valid(rev2_pdf)
+
+        # Confirm Rev. 2 incremental update did NOT rewrite /Root Catalog
+        root_ref = r1.trailer.raw_get("/Root")
+        rev2_delta = rev2_pdf[len(rev1_pdf) :]
+        self.assertNotIn(f"{root_ref.idnum} {root_ref.generation} obj".encode("ascii"), rev2_delta)
+
+        ver = verify_pdf_bytes(rev2_pdf, expected_public_key_pem=self.bob_pub_pem.encode("utf-8"))
+        self.assertTrue(ver["valid"], ver)
+        self.assertEqual(ver["signature_count"], 2)
 
 
 if __name__ == "__main__":

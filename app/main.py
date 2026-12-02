@@ -400,24 +400,43 @@ def generate_synthetic_pdf(
             fallback_buf.extend(obj)
         xref_off = len(fallback_buf)
         fallback_buf.extend(f"xref\n0 {len(objs) + 1}\n".encode("ascii"))
-        fallback_buf.extend(b"0000000000 65535 f \r\n")
+        # ISO 32000-1 §7.5.4: every xref entry MUST be exactly 20 bytes
+        fallback_buf.extend(b"0000000000 65535 f\r\n")
         for off in offsets:
-            fallback_buf.extend(f"{off:010d} 00000 n \r\n".encode("ascii"))
+            fallback_buf.extend(f"{off:010d} 00000 n\r\n".encode("ascii"))
         fallback_buf.extend(
             f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref_off}\n%%EOF\n".encode("ascii")
         )
         return bytes(fallback_buf), "mutasi_rekening_oct2026.pdf", "application/pdf"
 
-    # Pad cleanly to ~350 KB (358,400 bytes) with PDF comment before %%EOF
+    # Pad cleanly to ~350 KB (358,400 bytes) using a standards-compliant ISO 32000-1
+    # §14.5 /PieceInfo uncompressed stream (never inserting bytes between startxref and %%EOF).
     target_size = 350 * 1024
     if len(pdf_bytes) < target_size:
-        pad_len = target_size - len(pdf_bytes) - 30
-        comment = b"\n% STREAM-PADDING: " + (b"Z" * max(0, pad_len)) + b"\n"
-        if b"%%EOF" in pdf_bytes:
-            idx = pdf_bytes.rfind(b"%%EOF")
-            pdf_bytes = pdf_bytes[:idx] + comment + pdf_bytes[idx:]
-        else:
-            pdf_bytes += comment
+        try:
+            from pypdf import PdfReader, PdfWriter
+            from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+            reader = PdfReader(BytesIO(pdf_bytes))
+            writer = PdfWriter()
+            writer.clone_document_from_reader(reader)
+
+            pad_len = max(0, target_size - len(pdf_bytes) - 256)
+            if pad_len > 0:
+                pad_stream = DecodedStreamObject()
+                pad_stream.set_data(b"Z" * pad_len)
+                pad_stream_ref = writer._add_object(pad_stream)
+                writer._root_object[NameObject("/PieceInfo")] = DictionaryObject({
+                    NameObject("/BankNusantara"): DictionaryObject({
+                        NameObject("/Private"): pad_stream_ref,
+                    })
+                })
+
+            padded_buf = BytesIO()
+            writer.write(padded_buf)
+            pdf_bytes = padded_buf.getvalue()
+        except Exception:
+            pass
 
     return pdf_bytes, "mutasi_rekening_oct2026.pdf", "application/pdf"
 

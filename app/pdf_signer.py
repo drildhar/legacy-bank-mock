@@ -134,8 +134,21 @@ def _is_xref_stream_pdf(pdf_bytes: bytes, prev_startxref: int) -> bool:
     return b"xref\n" not in window and b"xref\r" not in window
 
 
+def _normalize_xref_entries(
+    obj_offsets: List[Tuple[int, int] | Tuple[int, int, int]],
+) -> List[Tuple[int, int, int]]:
+    """Normalize `(obj_num, offset)` or `(obj_num, offset, gen)` entries and sort by obj_num."""
+    normalized: List[Tuple[int, int, int]] = []
+    for entry in obj_offsets:
+        if len(entry) == 2:
+            normalized.append((int(entry[0]), int(entry[1]), 0))
+        else:
+            normalized.append((int(entry[0]), int(entry[1]), int(entry[2])))
+    return sorted(normalized, key=lambda x: x[0])
+
+
 def _build_classic_xref_section(
-    obj_offsets: List[Tuple[int, int]],
+    obj_offsets: List[Tuple[int, int] | Tuple[int, int, int]],
     total_size: int,
     root_ref: Tuple[int, int],
     prev_startxref: int,
@@ -146,10 +159,10 @@ def _build_classic_xref_section(
     Build a standards-compliant ISO 32000-1 classic incremental `xref` table,
     `trailer` dictionary, `startxref`, and `%%EOF`.
     """
-    sorted_entries = sorted(obj_offsets, key=lambda x: x[0])
+    sorted_entries = _normalize_xref_entries(obj_offsets)
 
     # Group contiguous object numbers into xref subsections
-    subsections: List[List[Tuple[int, int]]] = []
+    subsections: List[List[Tuple[int, int, int]]] = []
     for entry in sorted_entries:
         if not subsections or entry[0] != subsections[-1][-1][0] + 1:
             subsections.append([entry])
@@ -161,9 +174,13 @@ def _build_classic_xref_section(
         start_num = group[0][0]
         count = len(group)
         parts.append(f"{start_num} {count}\n".encode("ascii"))
-        for _, offset in group:
-            # Each xref entry must be exactly 20 bytes: 10-digit offset, space, 5-digit gen, space, 'n', CRLF
-            parts.append(f"{offset:010d} 00000 n \r\n".encode("ascii"))
+        for _, offset, gen in group:
+            # ISO 32000-1 §7.5.4: each xref entry MUST be exactly 20 bytes:
+            # 10-digit offset (10) + SP (1) + 5-digit gen (5) + SP (1) + 'n' (1) + CRLF (2) = 20 bytes
+            entry_bytes = f"{offset:010d} {gen:05d} n\r\n".encode("ascii")
+            if len(entry_bytes) != 20:
+                raise ValueError(f"XRef entry must be exactly 20 bytes, got {len(entry_bytes)}")
+            parts.append(entry_bytes)
 
     trailer_entries = [
         f"/Size {total_size}".encode("ascii"),
@@ -182,7 +199,7 @@ def _build_classic_xref_section(
 def _build_xref_stream_object(
     xref_obj_num: int,
     xref_offset: int,
-    obj_offsets: List[Tuple[int, int]],
+    obj_offsets: List[Tuple[int, int] | Tuple[int, int, int]],
     total_size: int,
     root_ref: Tuple[int, int],
     prev_startxref: int,
@@ -194,10 +211,10 @@ def _build_xref_stream_object(
     for incremental updates on PDF 1.5+ documents whose previous xref is a stream.
     Uses uncompressed binary rows with /W [1 4 1] (type, 4-byte offset, 1-byte gen).
     """
-    all_entries = sorted(obj_offsets + [(xref_obj_num, xref_offset)], key=lambda x: x[0])
+    all_entries = _normalize_xref_entries(list(obj_offsets) + [(xref_obj_num, xref_offset, 0)])
 
     # Build /Index [start1 count1 start2 count2 ...] and binary stream data
-    subsections: List[List[Tuple[int, int]]] = []
+    subsections: List[List[Tuple[int, int, int]]] = []
     for entry in all_entries:
         if not subsections or entry[0] != subsections[-1][-1][0] + 1:
             subsections.append([entry])
@@ -209,10 +226,10 @@ def _build_xref_stream_object(
     for group in subsections:
         index_nums.append(str(group[0][0]))
         index_nums.append(str(len(group)))
-        for _, offset in group:
+        for _, offset, gen in group:
             stream_rows.append(1)  # Type 1: uncompressed in-use object
             stream_rows.extend(offset.to_bytes(4, "big"))
-            stream_rows.append(0)  # Generation 0
+            stream_rows.append(gen & 0xFF)
 
     stream_data = bytes(stream_rows)
     dict_entries = [
@@ -467,18 +484,15 @@ def sign_pdf_bytes(
         raise ValueError("Unable to resolve indirect object reference for page 1")
     page0_ref = (int(page0_indirect.idnum), int(page0_indirect.generation))
 
-    # Determine next free object number safely across both xref tables and xref streams
+    # Determine next free object number safely across xref tables, xref streams, and ObjStms
     trailer_size = int(reader.trailer.get("/Size", 0))
     max_xref_id = 0
     for gen_map in reader.xref.values():
         if gen_map:
             max_xref_id = max(max_xref_id, max(gen_map.keys()))
+    for obj_id in getattr(reader, "xref_objStm", {}).keys():
+        max_xref_id = max(max_xref_id, int(obj_id))
     next_obj_num = max(trailer_size, max_xref_id + 1, root_ref[0] + 1, page0_ref[0] + 1)
-
-    sig_val_num = next_obj_num
-    sig_field_num = next_obj_num + 1
-    xref_stream_num = next_obj_num + 2
-    new_total_size = (xref_stream_num + 1) if uses_xref_stream else (sig_field_num + 1)
 
     # 2. Build updated Catalog (/Root) or indirect /AcroForm with /Fields [...] and /SigFlags 3
     orig_catalog = root_indirect.get_object()
@@ -489,12 +503,23 @@ def sign_pdf_bytes(
         else None
     )
 
+    sig_val_num = next_obj_num
+    sig_field_num = next_obj_num + 1
+    cursor_num = next_obj_num + 2
+    if acro_ref is None:
+        new_acro_obj_num: Optional[int] = cursor_num
+        cursor_num += 1
+    else:
+        new_acro_obj_num = None
+    xref_stream_num = cursor_num
+    new_total_size = (xref_stream_num + 1) if uses_xref_stream else cursor_num
+
     existing_fields: List[Any] = []
     if "/AcroForm" in orig_catalog:
         acro_obj = orig_catalog["/AcroForm"].get_object()
         new_acro = DictionaryObject()
-        for k, v in acro_obj.items():
-            new_acro[k] = v
+        for k in acro_obj.keys():
+            new_acro[k] = acro_obj.raw_get(k)
         if "/Fields" in acro_obj:
             fields_obj = acro_obj["/Fields"].get_object()
             existing_fields = list(fields_obj)
@@ -517,14 +542,14 @@ def sign_pdf_bytes(
 
     new_catalog = DictionaryObject()
     if acro_ref is None:
-        for k, v in orig_catalog.items():
-            new_catalog[k] = v
-        new_catalog[NameObject("/AcroForm")] = new_acro
+        for k in orig_catalog.keys():
+            new_catalog[k] = orig_catalog.raw_get(k)
+        new_catalog[NameObject("/AcroForm")] = IndirectObject(new_acro_obj_num, 0, None)
 
     # 3. Build updated Page 1 with invisible signature widget in /Annots
     new_page0 = DictionaryObject()
-    for k, v in page0.items():
-        new_page0[k] = v
+    for k in page0.keys():
+        new_page0[k] = page0.raw_get(k)
 
     existing_annots: List[Any] = []
     if "/Annots" in page0:
@@ -547,28 +572,33 @@ def sign_pdf_bytes(
     # 5. Assemble the incremental update with exact fixed-width /ByteRange and /Contents placeholders
     base_pdf = raw_pdf if raw_pdf.endswith((b"\n", b"\r")) else (raw_pdf + b"\n")
     buf = bytearray(base_pdf)
-    obj_offsets: List[Tuple[int, int]] = []
+    obj_offsets: List[Tuple[int, int, int]] = []
 
-    # 5a. Updated Catalog or indirect AcroForm object
+    # 5a. Updated Catalog and/or indirect AcroForm object
     if acro_ref is not None:
-        obj_offsets.append((acro_ref[0], len(buf)))
+        obj_offsets.append((acro_ref[0], len(buf), acro_ref[1]))
         buf.extend(f"{acro_ref[0]} {acro_ref[1]} obj\n".encode("ascii"))
         buf.extend(_serialize_pdf_object(new_acro))
         buf.extend(b"\nendobj\n")
     else:
-        obj_offsets.append((root_ref[0], len(buf)))
+        obj_offsets.append((root_ref[0], len(buf), root_ref[1]))
         buf.extend(f"{root_ref[0]} {root_ref[1]} obj\n".encode("ascii"))
         buf.extend(_serialize_pdf_object(new_catalog))
         buf.extend(b"\nendobj\n")
 
+        obj_offsets.append((new_acro_obj_num, len(buf), 0))
+        buf.extend(f"{new_acro_obj_num} 0 obj\n".encode("ascii"))
+        buf.extend(_serialize_pdf_object(new_acro))
+        buf.extend(b"\nendobj\n")
+
     # 5b. Updated Page 1 object
-    obj_offsets.append((page0_ref[0], len(buf)))
+    obj_offsets.append((page0_ref[0], len(buf), page0_ref[1]))
     buf.extend(f"{page0_ref[0]} {page0_ref[1]} obj\n".encode("ascii"))
     buf.extend(_serialize_pdf_object(new_page0))
     buf.extend(b"\nendobj\n")
 
     # 5c. Signature Widget Field object (/FT /Sig, /Subtype /Widget)
-    obj_offsets.append((sig_field_num, len(buf)))
+    obj_offsets.append((sig_field_num, len(buf), 0))
     buf.extend(
         (
             f"{sig_field_num} 0 obj\n"
@@ -592,7 +622,7 @@ def sign_pdf_bytes(
 
     # 5d. Signature Value Dictionary (/Type /Sig)
     sig_val_offset = len(buf)
-    obj_offsets.append((sig_val_num, sig_val_offset))
+    obj_offsets.append((sig_val_num, sig_val_offset, 0))
     buf.extend(
         f"{sig_val_num} 0 obj\n<<\n/Type /Sig\n/Filter /Adobe.PPKLite\n/SubFilter /adbe.pkcs7.detached\n/ByteRange ".encode("ascii")
     )
