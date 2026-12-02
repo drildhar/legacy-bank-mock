@@ -1649,6 +1649,11 @@ function switchTab(btnId, panelId) {
     btn.classList.add('active');
     btn.setAttribute('aria-selected', 'true');
     panel.classList.remove('hidden');
+    try {
+      btn.scrollIntoView({ block: 'nearest', inline: 'nearest', container: 'nearest' });
+    } catch (_) {
+      btn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
   }
 }
 
@@ -1713,10 +1718,14 @@ function setupCipherSwitcher() {
 function setupRawModalTabs() {
   document.querySelectorAll('.raw-tab-btn').forEach(btn => {
     btn.addEventListener('click', () => {
-      document.querySelectorAll('.raw-tab-btn').forEach(b => b.classList.remove('active'));
+      document.querySelectorAll('.raw-tab-btn').forEach(b => {
+        b.classList.remove('active');
+        b.setAttribute('aria-selected', 'false');
+      });
       document.querySelectorAll('.raw-tab-panel').forEach(p => p.classList.add('hidden'));
 
       btn.classList.add('active');
+      btn.setAttribute('aria-selected', 'true');
       const targetId = btn.getAttribute('data-raw-target');
       const targetPanel = document.getElementById(targetId);
       if (targetPanel) targetPanel.classList.remove('hidden');
@@ -1767,7 +1776,8 @@ function buildAttachmentSignatureBadgeHtml(att) {
         ${svgIcon('shield-check', 'icon-sm')} Signed &middot; RSA-2048
       </span>
       <div class="sig-meta-line" title="${escapeHtml(fullTitle)}">
-        ${escapeHtml(signedAtStr)} &middot; ${escapeHtml(shortFp)}
+        <span class="sig-meta-time">${escapeHtml(signedAtStr)}</span>
+        <span class="sig-meta-fp">${escapeHtml(shortFp)}</span>
       </div>
     `;
   }
@@ -1818,6 +1828,7 @@ function openSignPdfModal({ caseId, attachmentId, filename, isSigned }) {
   const alertBox = document.getElementById('signPdfAlert');
   const successCard = document.getElementById('signPdfSuccessCard');
   const confirmBtn = document.getElementById('btnConfirmSignPdf');
+  const cancelBtn = document.getElementById('btnCancelSignPdf');
 
   if (targetNameEl) {
     targetNameEl.textContent = isSigned ? `${filename} (already signed — will append new signature)` : filename;
@@ -1828,6 +1839,7 @@ function openSignPdfModal({ caseId, attachmentId, filename, isSigned }) {
   }
   if (reasonInput) {
     reasonInput.value = 'Bank Nusantara ATM Dispute Affidavit';
+    reasonInput.disabled = false;
   }
   if (alertBox) {
     alertBox.classList.add('hidden');
@@ -1839,8 +1851,14 @@ function openSignPdfModal({ caseId, attachmentId, filename, isSigned }) {
     successCard.innerHTML = '';
   }
   if (confirmBtn) {
+    confirmBtn.classList.remove('hidden');
     confirmBtn.disabled = false;
     confirmBtn.innerHTML = `${svgIcon('pen-tool', 'icon-sm')} Sign &amp; Re-Encrypt PDF`;
+  }
+  if (cancelBtn) {
+    cancelBtn.textContent = 'Cancel';
+    cancelBtn.classList.remove('btn-primary');
+    cancelBtn.classList.add('btn-secondary');
   }
 
   dialog.showModal();
@@ -1856,6 +1874,8 @@ async function handleSignPdfSubmit(e) {
   const alertBox = document.getElementById('signPdfAlert');
   const successCard = document.getElementById('signPdfSuccessCard');
   const confirmBtn = document.getElementById('btnConfirmSignPdf');
+  const cancelBtn = document.getElementById('btnCancelSignPdf');
+  let signedOk = false;
 
   const reason = (reasonInput && reasonInput.value.trim()) || 'Bank Nusantara ATM Dispute Affidavit';
 
@@ -1906,6 +1926,14 @@ async function handleSignPdfSubmit(e) {
       }
 
       // Refresh active case so Vault Explorer badges, file sizes, and SHA-256 update immediately
+      signedOk = true;
+      if (reasonInput) reasonInput.disabled = true;
+      if (confirmBtn) confirmBtn.classList.add('hidden');
+      if (cancelBtn) {
+        cancelBtn.textContent = 'Done';
+        cancelBtn.classList.remove('btn-secondary');
+        cancelBtn.classList.add('btn-primary');
+      }
       await selectCase(target.caseId);
       refreshIcons();
     } else if (alertBox) {
@@ -1920,7 +1948,7 @@ async function handleSignPdfSubmit(e) {
       alertBox.classList.remove('hidden');
     }
   } finally {
-    if (confirmBtn) {
+    if (confirmBtn && !signedOk) {
       confirmBtn.disabled = false;
       confirmBtn.innerHTML = origHtml || `${svgIcon('pen-tool', 'icon-sm')} Sign &amp; Re-Encrypt PDF`;
       refreshIcons();
@@ -2011,7 +2039,7 @@ function buildVerificationReportHtml(report, context = {}) {
     { label: 'Verification Status', value: `<code>${escapeHtml(status)}</code>` },
     { label: 'Signer Common Name (CN)', value: `<strong>${escapeHtml(report.signer_cn || '--')}</strong>` },
     { label: 'Signer Email', value: `<code>${escapeHtml(report.signer_email || '--')}</code>` },
-    { label: 'RSA-2048 Fingerprint', value: `<code>${escapeHtml(report.signer_fingerprint || '--')}</code>` },
+    { label: 'RSA-2048 Fingerprint', value: `<code>${escapeHtml(report.signer_fingerprint || '--')}</code>`, stack: true },
     { label: 'Signing Timestamp (UTC)', value: `<code>${escapeHtml(report.signed_at || '--')}</code>` },
     { label: 'Signature Reason', value: `<strong>${escapeHtml(report.reason || '--')}</strong>` },
     { label: 'PDF /ByteRange Offsets', value: `<code>${escapeHtml(byteRangeText)}</code>` }
@@ -2020,7 +2048,8 @@ function buildVerificationReportHtml(report, context = {}) {
   if (report.error && !isValid) {
     detailsRows.push({
       label: 'Cryptographic Diagnostic',
-      value: `<code class="text-danger">${escapeHtml(report.error)}</code>`
+      value: `<code class="text-danger">${escapeHtml(report.error)}</code>`,
+      stack: true
     });
   }
 
@@ -2042,7 +2071,7 @@ function buildVerificationReportHtml(report, context = {}) {
 
       <div class="tamper-details-list">
         ${detailsRows.map(r => `
-          <div class="tamper-detail-row">
+          <div class="tamper-detail-row${r.stack ? ' tamper-detail-row-stack' : ''}">
             <span>${escapeHtml(r.label)}</span>
             ${r.value}
           </div>

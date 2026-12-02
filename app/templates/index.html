@@ -1256,7 +1256,7 @@
                   name="reason"
                   required
                   minlength="4"
-                  placeholder="e.g. Joint fraud investigation &amp; OJK audit review"
+                  placeholder="e.g. Joint fraud audit review"
                 >
                 <div id="shareRequestReasonError" class="error-msg" role="alert">
                   <i data-lucide="alert-circle" class="icon icon-sm"></i>
@@ -1387,14 +1387,7 @@
           </p>
 
           <form id="verifyUploadForm" novalidate enctype="multipart/form-data">
-            <label for="verifyPdfFileInput" id="verifyDropzone" class="pdf-upload-dropzone">
-              <div class="dropzone-icon-wrap" aria-hidden="true">
-                <i data-lucide="file-up" class="icon icon-lg"></i>
-              </div>
-              <div class="dropzone-copy">
-                <strong>Choose a PDF file or drag and drop it here</strong>
-                <span>Accepts standard <code>.pdf</code> files (signed or unsigned) for live cryptographic verification</span>
-              </div>
+            <div class="pdf-dropzone-container">
               <input
                 type="file"
                 id="verifyPdfFileInput"
@@ -1402,7 +1395,16 @@
                 accept=".pdf,application/pdf"
                 class="sr-only"
               >
-            </label>
+              <label for="verifyPdfFileInput" id="verifyDropzone" class="pdf-upload-dropzone">
+                <div class="dropzone-icon-wrap" aria-hidden="true">
+                  <i data-lucide="file-up" class="icon icon-lg"></i>
+                </div>
+                <div class="dropzone-copy">
+                  <strong>Choose a PDF file or drag and drop it here</strong>
+                  <span>Accepts standard <code>.pdf</code> files (signed or unsigned) for live cryptographic verification</span>
+                </div>
+              </label>
+            </div>
 
             <div id="verifySelectedFileRow" class="selected-file-bar hidden">
               <div class="selected-file-meta">
@@ -1503,14 +1505,14 @@
         </p>
 
         <div class="raw-vault-tabs">
-          <div class="raw-tab-controls" role="tablist">
-            <button type="button" class="raw-tab-btn active" data-raw-target="rawDbView">SQLite Row (Fields)</button>
-            <button type="button" class="raw-tab-btn" data-raw-target="rawBlobView">Filesystem Vault Blobs</button>
+          <div class="raw-tab-controls" role="tablist" aria-label="Raw Vault Storage Views">
+            <button type="button" role="tab" id="rawTabDbBtn" aria-selected="true" class="raw-tab-btn active" data-raw-target="rawDbView">SQLite Row (Fields)</button>
+            <button type="button" role="tab" id="rawTabBlobBtn" aria-selected="false" class="raw-tab-btn" data-raw-target="rawBlobView">Filesystem Vault Blobs</button>
           </div>
-          <div id="rawDbView" class="raw-tab-panel active">
+          <div id="rawDbView" role="tabpanel" aria-labelledby="rawTabDbBtn" class="raw-tab-panel active">
             <pre class="raw-code-block"><code id="rawDbOutput">Loading raw database record...</code></pre>
           </div>
-          <div id="rawBlobView" class="raw-tab-panel hidden">
+          <div id="rawBlobView" role="tabpanel" aria-labelledby="rawTabBlobBtn" class="raw-tab-panel hidden">
             <pre class="raw-code-block"><code id="rawBlobOutput">Loading storage manifest...</code></pre>
           </div>
         </div>
@@ -1561,11 +1563,11 @@
             <span>Integrity Check</span>
             <strong>Encrypt-then-MAC (HMAC-SHA256)</strong>
           </div>
-          <div class="tamper-detail-row">
+          <div class="tamper-detail-row tamper-detail-row-stack">
             <span>Stored HMAC</span>
             <code id="tamperExpectedHmac">e3b0c44298fc1c149afbf4c8996fb924...</code>
           </div>
-          <div class="tamper-detail-row">
+          <div class="tamper-detail-row tamper-detail-row-stack">
             <span>Computed Tampered HMAC</span>
             <code id="tamperCalculatedHmac" class="text-danger">7f83b1657ff1fc53b92dc18148a1d65d...</code>
           </div>
@@ -1619,7 +1621,7 @@
             <span>Recipient</span>
             <strong id="modalShareRecipient">--</strong>
           </div>
-          <div class="tamper-detail-row">
+          <div class="tamper-detail-row tamper-detail-row-stack">
             <span>Recipient RSA-2048 Fingerprint</span>
             <code id="modalShareRecipientFp" class="fp-code-inline">--</code>
           </div>
@@ -1677,7 +1679,7 @@
             <span>Target PDF Document</span>
             <strong id="signPdfTargetName">--</strong>
           </div>
-          <div class="tamper-detail-row">
+          <div class="tamper-detail-row tamper-detail-row-stack">
             <span>Signing Key (SHA-256 Fingerprint)</span>
             <code id="signPdfSignerFp" class="fp-code-inline">--</code>
           </div>
@@ -1701,7 +1703,7 @@
           <div id="signPdfSuccessCard" class="sign-success-card hidden"></div>
 
           <div class="sign-modal-actions">
-            <button type="button" class="btn btn-secondary btn-sm" onclick="document.getElementById('signPdfModal').close()">
+            <button type="button" id="btnCancelSignPdf" class="btn btn-secondary btn-sm" onclick="document.getElementById('signPdfModal').close()">
               Cancel
             </button>
             <button type="submit" id="btnConfirmSignPdf" class="btn btn-primary btn-sm">
