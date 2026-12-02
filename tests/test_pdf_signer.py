@@ -1,0 +1,286 @@
+"""
+Unit Tests for Assignment 3, Stage 1:
+ISO 32000-1 PDF Digital Signature & Verification Engine (`app/pdf_signer.py`).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import unittest
+from io import BytesIO
+
+from cryptography import x509
+from cryptography.hazmat.primitives.asymmetric import padding
+from cryptography.x509.oid import NameOID
+from pypdf import PdfReader, PdfWriter
+
+from app.crypto_engine import generate_rsa_keypair, get_public_key_fingerprint
+from app.main import generate_synthetic_pdf
+from app.pdf_signer import (
+    generate_user_x509_cert,
+    sign_pdf_bytes,
+    verify_pdf_bytes,
+)
+
+
+def _make_minimal_valid_pdf() -> bytes:
+    """Build a minimal standards-compliant PDF-1.4 document with exact xref offsets."""
+    header = b"%PDF-1.4\n"
+    objects = [
+        b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+        b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+        b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>\nendobj\n",
+        b"4 0 obj\n<< /Length 44 >>\nstream\nBT /F1 12 Tf 72 720 Td (ATM Dispute Doc) Tj ET\nendstream\nendobj\n",
+    ]
+
+    buf = bytearray(header)
+    offsets = []
+    for obj in objects:
+        offsets.append(len(buf))
+        buf.extend(obj)
+
+    xref_offset = len(buf)
+    buf.extend(f"xref\n0 {len(objects) + 1}\n".encode("ascii"))
+    buf.extend(b"0000000000 65535 f \r\n")
+    for off in offsets:
+        buf.extend(f"{off:010d} 00000 n \r\n".encode("ascii"))
+
+    buf.extend(
+        f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n".encode("ascii")
+    )
+    return bytes(buf)
+
+
+def _make_xref_stream_pdf() -> bytes:
+    """Build a valid PDF 1.5+ document with a compressed Cross-Reference Stream (/Type /XRef)."""
+    writer = PdfWriter()
+    writer.add_blank_page(width=612, height=792)
+    writer.compress_identical_objects()
+    out = BytesIO()
+    writer.write(out)
+    # Build a minimal explicit XRef-stream PDF to guarantee /Type /XRef is exercised
+    header = b"%PDF-1.5\n%\xe2\xe3\xcf\xd3\n"
+    objs = [
+        b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+        b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+        b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\nendobj\n",
+    ]
+    buf = bytearray(header)
+    offsets = []
+    for obj in objs:
+        offsets.append(len(buf))
+        buf.extend(obj)
+    xref_off = len(buf)
+    rows = bytearray()
+    # Obj 0: free
+    rows.extend(b"\x00\x00\x00\x00\x00\xff")
+    for off in offsets:
+        rows.append(1)
+        rows.extend(off.to_bytes(4, "big"))
+        rows.append(0)
+    # Obj 4: xref stream itself
+    rows.append(1)
+    rows.extend(xref_off.to_bytes(4, "big"))
+    rows.append(0)
+    buf.extend(
+        f"4 0 obj\n<< /Type /XRef /Size 5 /W [1 4 1] /Root 1 0 R /Length {len(rows)} >>\nstream\n".encode("ascii")
+        + bytes(rows)
+        + f"\nendstream\nendobj\nstartxref\n{xref_off}\n%%EOF\n".encode("ascii")
+    )
+    return bytes(buf)
+
+
+class TestPDFSignerEngine(unittest.TestCase):
+    """Tests X.509 cert generation, ISO 32000-1 PDF signing, and tamper/owner verification."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.alice_pub_pem, cls.alice_priv_pem = generate_rsa_keypair(bits=2048)
+        cls.bob_pub_pem, cls.bob_priv_pem = generate_rsa_keypair(bits=2048)
+        cls.alice_fp = get_public_key_fingerprint(cls.alice_pub_pem)
+        cls.minimal_pdf = _make_minimal_valid_pdf()
+
+    def test_generate_user_x509_cert_attributes_and_key_usage(self):
+        cert_der = generate_user_x509_cert(
+            self.alice_priv_pem.encode("utf-8"),
+            username="alice_nasabah",
+            email="alice@banknusantara.co.id",
+        )
+        cert = x509.load_der_x509_certificate(cert_der)
+
+        self.assertEqual(cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value, "alice_nasabah")
+        self.assertEqual(
+            cert.subject.get_attributes_for_oid(NameOID.ORGANIZATION_NAME)[0].value,
+            "Bank Nusantara Customer Vault",
+        )
+        self.assertEqual(
+            cert.subject.get_attributes_for_oid(NameOID.EMAIL_ADDRESS)[0].value,
+            "alice@banknusantara.co.id",
+        )
+
+        ku = cert.extensions.get_extension_for_class(x509.KeyUsage).value
+        self.assertTrue(ku.digital_signature)
+        self.assertTrue(ku.content_commitment)  # nonRepudiation
+
+        # Verify self-signature cryptographically
+        cert.public_key().verify(
+            cert.signature,
+            cert.tbs_certificate_bytes,
+            padding.PKCS1v15(),
+            cert.signature_hash_algorithm,
+        )
+
+    def test_sign_and_verify_minimal_pdf_passes(self):
+        signed = sign_pdf_bytes(
+            pdf_bytes=self.minimal_pdf,
+            private_key_pem=self.alice_priv_pem.encode("utf-8"),
+            username="alice_nasabah",
+            email="alice@banknusantara.co.id",
+            reason="ATM Cash-Not-Dispensed Affidavit",
+        )
+
+        signed_pdf = signed["signed_pdf_bytes"]
+        self.assertTrue(signed_pdf.startswith(self.minimal_pdf.rstrip(b"\n")))
+        self.assertEqual(signed["signer_fingerprint"], self.alice_fp)
+        self.assertEqual(signed["pdf_sha256"], hashlib.sha256(signed_pdf).hexdigest())
+        self.assertEqual(len(signed["byte_range"]), 4)
+        self.assertEqual(signed["byte_range"][0], 0)
+        self.assertEqual(signed["byte_range"][2] + signed["byte_range"][3], len(signed_pdf))
+
+        # Verify signed PDF remains structurally readable by pypdf
+        reader = PdfReader(BytesIO(signed_pdf))
+        self.assertEqual(len(reader.pages), 1)
+        acro_form = reader.trailer["/Root"]["/AcroForm"].get_object()
+        self.assertEqual(int(acro_form["/SigFlags"]), 3)
+        self.assertEqual(len(acro_form["/Fields"]), 1)
+
+        # Verify with our independent verifier (without and with expected owner key)
+        ver_no_owner = verify_pdf_bytes(signed_pdf)
+        self.assertTrue(ver_no_owner["valid"])
+        self.assertTrue(ver_no_owner["has_signature"])
+        self.assertEqual(ver_no_owner["status"], "VALID")
+        self.assertEqual(ver_no_owner["signer_cn"], "alice_nasabah")
+        self.assertEqual(ver_no_owner["signer_email"], "alice@banknusantara.co.id")
+        self.assertEqual(ver_no_owner["signer_fingerprint"], self.alice_fp)
+        self.assertEqual(ver_no_owner["reason"], "ATM Cash-Not-Dispensed Affidavit")
+        self.assertIsNone(ver_no_owner["matches_expected_owner"])
+        self.assertIsNone(ver_no_owner["error"])
+
+        ver_owner = verify_pdf_bytes(signed_pdf, expected_public_key_pem=self.alice_pub_pem.encode("utf-8"))
+        self.assertTrue(ver_owner["valid"])
+        self.assertTrue(ver_owner["matches_expected_owner"])
+
+    def test_sign_and_verify_reportlab_and_xref_stream_pdfs(self):
+        # 1. Real ReportLab affidavit generated by Bank Nusantara
+        rl_pdf, _, _ = generate_synthetic_pdf(
+            "Budi Santoso", "1029384756", "Rp 2.500.000", "STAN8841", "ATM-JKT-042"
+        )
+        signed_rl = sign_pdf_bytes(
+            rl_pdf, self.alice_priv_pem.encode("utf-8"), "budi_santoso", "budi@banknusantara.co.id"
+        )
+        ver_rl = verify_pdf_bytes(signed_rl["signed_pdf_bytes"], self.alice_pub_pem.encode("utf-8"))
+        self.assertTrue(ver_rl["valid"])
+        self.assertTrue(ver_rl["matches_expected_owner"])
+        self.assertEqual(len(PdfReader(BytesIO(signed_rl["signed_pdf_bytes"])).pages), 1)
+
+        # 2. PDF 1.5+ Cross-Reference Stream PDF
+        xref_stream_pdf = _make_xref_stream_pdf()
+        signed_xs = sign_pdf_bytes(
+            xref_stream_pdf, self.alice_priv_pem.encode("utf-8"), "alice_nasabah", "alice@banknusantara.co.id"
+        )
+        ver_xs = verify_pdf_bytes(signed_xs["signed_pdf_bytes"], self.alice_pub_pem.encode("utf-8"))
+        self.assertTrue(ver_xs["valid"])
+        self.assertEqual(len(PdfReader(BytesIO(signed_xs["signed_pdf_bytes"])).pages), 1)
+
+    def test_flip_one_byte_in_pdf_body_fails_verification(self):
+        signed = sign_pdf_bytes(
+            self.minimal_pdf,
+            self.alice_priv_pem.encode("utf-8"),
+            username="alice_nasabah",
+            email="alice@banknusantara.co.id",
+        )
+        tampered = bytearray(signed["signed_pdf_bytes"])
+        # Flip 1 byte inside the PDF body text ("ATM Dispute Doc")
+        target_idx = tampered.find(b"ATM Dispute Doc")
+        self.assertGreater(target_idx, 0)
+        tampered[target_idx] ^= 0x01
+
+        ver = verify_pdf_bytes(bytes(tampered))
+        self.assertFalse(ver["valid"])
+        self.assertTrue(ver["has_signature"])
+        self.assertEqual(ver["status"], "TAMPERED_CONTENT")
+        self.assertIsNotNone(ver["error"])
+
+    def test_appending_bytes_after_eof_is_detected_and_fails(self):
+        signed = sign_pdf_bytes(
+            self.minimal_pdf,
+            self.alice_priv_pem.encode("utf-8"),
+            username="alice_nasabah",
+            email="alice@banknusantara.co.id",
+        )
+        appended_pdf = signed["signed_pdf_bytes"] + b"\n% injected post-EOF payload\n"
+
+        ver = verify_pdf_bytes(appended_pdf)
+        self.assertFalse(ver["valid"])
+        self.assertTrue(ver["has_signature"])
+        self.assertEqual(ver["status"], "TAMPERED_APPENDED_DATA")
+        self.assertIn("appended", ver["error"].lower())
+
+    def test_wrong_expected_owner_public_key_flags_mismatch(self):
+        signed = sign_pdf_bytes(
+            self.minimal_pdf,
+            self.alice_priv_pem.encode("utf-8"),
+            username="alice_nasabah",
+            email="alice@banknusantara.co.id",
+        )
+
+        ver = verify_pdf_bytes(
+            signed["signed_pdf_bytes"],
+            expected_public_key_pem=self.bob_pub_pem.encode("utf-8"),
+        )
+        self.assertTrue(ver["has_signature"])
+        self.assertFalse(ver["matches_expected_owner"])
+        self.assertFalse(ver["valid"])
+        self.assertEqual(ver["status"], "OWNER_MISMATCH")
+
+    def test_unsigned_pdf_returns_has_signature_false(self):
+        ver = verify_pdf_bytes(self.minimal_pdf)
+        self.assertFalse(ver["has_signature"])
+        self.assertFalse(ver["valid"])
+        self.assertEqual(ver["status"], "UNSIGNED")
+
+    def test_tampered_cms_signature_fails_verification(self):
+        signed = sign_pdf_bytes(
+            self.minimal_pdf,
+            self.alice_priv_pem.encode("utf-8"),
+            username="alice_nasabah",
+            email="alice@banknusantara.co.id",
+        )
+        tampered = bytearray(signed["signed_pdf_bytes"])
+        # Flip a hex digit inside the RSA signature bytes near the end of the CMS DER
+        contents_start = tampered.find(b"/Contents <") + len(b"/Contents <")
+        # Find the last non-zero hex byte inside /Contents (inside the RSA signature)
+        br = signed["byte_range"]
+        contents_end = br[2] - 1
+        cms_hex_region = tampered[contents_start:contents_end]
+        last_nonzero = len(cms_hex_region.rstrip(b"0")) - 4
+        flip_at = contents_start + last_nonzero
+        tampered[flip_at] = ord("a") if tampered[flip_at] != ord("a") else ord("b")
+
+        ver = verify_pdf_bytes(bytes(tampered))
+        self.assertFalse(ver["valid"])
+        self.assertTrue(ver["has_signature"])
+        self.assertEqual(ver["status"], "INVALID_SIGNATURE")
+
+    def test_non_pdf_input_rejected(self):
+        with self.assertRaises(ValueError):
+            sign_pdf_bytes(b"NOT A PDF", self.alice_priv_pem.encode("utf-8"), "alice", "a@b.id")
+
+        ver = verify_pdf_bytes(b"NOT A PDF")
+        self.assertFalse(ver["valid"])
+        self.assertFalse(ver["has_signature"])
+        self.assertEqual(ver["status"], "INVALID_PDF")
+
+
+if __name__ == "__main__":
+    unittest.main()
