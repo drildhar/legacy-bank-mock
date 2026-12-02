@@ -2031,12 +2031,16 @@ function buildVerificationReportHtml(report, context = {}) {
     `;
   }
 
+  const sigList = Array.isArray(report.signatures) ? report.signatures : [];
+  const sigCount = report.signature_count || sigList.length;
+
   const byteRangeText = Array.isArray(report.byte_range)
     ? `[${report.byte_range.join(', ')}]`
     : 'None';
 
   const detailsRows = [
     { label: 'Verification Status', value: `<code>${escapeHtml(status)}</code>` },
+    ...(sigCount > 1 ? [{ label: 'Signature Revisions', value: `<strong>${sigCount} incremental signatures verified</strong>` }] : []),
     { label: 'Signer Common Name (CN)', value: `<strong>${escapeHtml(report.signer_cn || '--')}</strong>` },
     { label: 'Signer Email', value: `<code>${escapeHtml(report.signer_email || '--')}</code>` },
     { label: 'RSA-2048 Fingerprint', value: `<code>${escapeHtml(report.signer_fingerprint || '--')}</code>`, stack: true },
@@ -2044,6 +2048,18 @@ function buildVerificationReportHtml(report, context = {}) {
     { label: 'Signature Reason', value: `<strong>${escapeHtml(report.reason || '--')}</strong>` },
     { label: 'PDF /ByteRange Offsets', value: `<code>${escapeHtml(byteRangeText)}</code>` }
   ];
+
+  if (sigList.length > 1) {
+    sigList.forEach(s => {
+      const sBr = Array.isArray(s.byte_range) ? `[${s.byte_range.join(', ')}]` : '--';
+      const sStatus = String(s.status || (s.valid ? 'VALID' : 'INVALID')).toUpperCase();
+      detailsRows.push({
+        label: `Signature #${s.index} (${s.signer_cn || 'Unknown'})`,
+        value: `<code>${escapeHtml(sStatus)} · ${escapeHtml(s.signed_at || '--')} · /ByteRange ${escapeHtml(sBr)}</code>`,
+        stack: true
+      });
+    });
+  }
 
   if (report.error && !isValid) {
     detailsRows.push({

@@ -126,7 +126,12 @@ def _open_pdf_reader(raw_pdf: bytes) -> PdfReader:
 def _is_xref_stream_pdf(pdf_bytes: bytes, prev_startxref: int) -> bool:
     """Return True if the previous xref at `prev_startxref` is a PDF 1.5+ XRef stream."""
     tail = pdf_bytes[prev_startxref : prev_startxref + 32].lstrip()
-    return not tail.startswith(b"xref")
+    if tail.startswith(b"xref"):
+        return False
+    if re.match(rb"\d+\s+\d+\s+obj\b", tail) and b"/XRef" in pdf_bytes[prev_startxref : prev_startxref + 256]:
+        return True
+    window = pdf_bytes[prev_startxref : prev_startxref + 64]
+    return b"xref\n" not in window and b"xref\r" not in window
 
 
 def _build_classic_xref_section(
@@ -475,11 +480,14 @@ def sign_pdf_bytes(
     xref_stream_num = next_obj_num + 2
     new_total_size = (xref_stream_num + 1) if uses_xref_stream else (sig_field_num + 1)
 
-    # 2. Build updated Catalog (/Root) with /AcroForm << /Fields [...] /SigFlags 3 >>
+    # 2. Build updated Catalog (/Root) or indirect /AcroForm with /Fields [...] and /SigFlags 3
     orig_catalog = root_indirect.get_object()
-    new_catalog = DictionaryObject()
-    for k, v in orig_catalog.items():
-        new_catalog[k] = v
+    raw_acro = orig_catalog.raw_get("/AcroForm") if "/AcroForm" in orig_catalog else None
+    acro_ref: Optional[Tuple[int, int]] = (
+        (int(raw_acro.idnum), int(raw_acro.generation))
+        if isinstance(raw_acro, IndirectObject)
+        else None
+    )
 
     existing_fields: List[Any] = []
     if "/AcroForm" in orig_catalog:
@@ -493,11 +501,25 @@ def sign_pdf_bytes(
     else:
         new_acro = DictionaryObject()
 
+    used_field_names = set()
+    for field_ref in existing_fields:
+        try:
+            field_obj = field_ref.get_object()
+            if "/T" in field_obj:
+                used_field_names.add(str(field_obj["/T"]))
+        except Exception:
+            pass
+
     sig_field_indirect = IndirectObject(sig_field_num, 0, None)
     existing_fields.append(sig_field_indirect)
     new_acro[NameObject("/Fields")] = ArrayObject(existing_fields)
     new_acro[NameObject("/SigFlags")] = NumberObject(3)  # SignaturesExist | AppendOnly
-    new_catalog[NameObject("/AcroForm")] = new_acro
+
+    new_catalog = DictionaryObject()
+    if acro_ref is None:
+        for k, v in orig_catalog.items():
+            new_catalog[k] = v
+        new_catalog[NameObject("/AcroForm")] = new_acro
 
     # 3. Build updated Page 1 with invisible signature widget in /Annots
     new_page0 = DictionaryObject()
@@ -511,24 +533,33 @@ def sign_pdf_bytes(
     existing_annots.append(sig_field_indirect)
     new_page0[NameObject("/Annots")] = ArrayObject(existing_annots)
 
-    # 4. Prepare signature timestamp, field name, and X.509 certificate
+    # 4. Prepare signature timestamp, unique field name, and X.509 certificate
     now_utc = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
     signed_at_iso = now_utc.isoformat()
     pdf_date_str = f"D:{now_utc.strftime('%Y%m%d%H%M%SZ')}"
-    sig_field_name = f"BankNusantaraSig{len(existing_fields)}"
+    name_idx = len(existing_fields)
+    while f"BankNusantaraSig{name_idx}" in used_field_names:
+        name_idx += 1
+    sig_field_name = f"BankNusantaraSig{name_idx}"
 
     cert_der = generate_user_x509_cert(priv_pem_bytes, username=username, email=email)
 
     # 5. Assemble the incremental update with exact fixed-width /ByteRange and /Contents placeholders
-    base_pdf = raw_pdf if raw_pdf.endswith(b"\n") else (raw_pdf + b"\n")
+    base_pdf = raw_pdf if raw_pdf.endswith((b"\n", b"\r")) else (raw_pdf + b"\n")
     buf = bytearray(base_pdf)
     obj_offsets: List[Tuple[int, int]] = []
 
-    # 5a. Updated Catalog object
-    obj_offsets.append((root_ref[0], len(buf)))
-    buf.extend(f"{root_ref[0]} {root_ref[1]} obj\n".encode("ascii"))
-    buf.extend(_serialize_pdf_object(new_catalog))
-    buf.extend(b"\nendobj\n")
+    # 5a. Updated Catalog or indirect AcroForm object
+    if acro_ref is not None:
+        obj_offsets.append((acro_ref[0], len(buf)))
+        buf.extend(f"{acro_ref[0]} {acro_ref[1]} obj\n".encode("ascii"))
+        buf.extend(_serialize_pdf_object(new_acro))
+        buf.extend(b"\nendobj\n")
+    else:
+        obj_offsets.append((root_ref[0], len(buf)))
+        buf.extend(f"{root_ref[0]} {root_ref[1]} obj\n".encode("ascii"))
+        buf.extend(_serialize_pdf_object(new_catalog))
+        buf.extend(b"\nendobj\n")
 
     # 5b. Updated Page 1 object
     obj_offsets.append((page0_ref[0], len(buf)))
@@ -705,119 +736,127 @@ def _extract_cert_identity(asn1_cert: asn1_x509.Certificate) -> Tuple[Optional[s
     return (str(cn) if cn else None), (str(email) if email else None)
 
 
-def verify_pdf_bytes(
-    pdf_bytes: bytes,
-    expected_public_key_pem: bytes | str | None = None,
+def _extract_sig_dict_slice(
+    raw_pdf: bytes, br_start: int, br_end: int
+) -> Tuple[int, int, bytes, Optional[int]]:
+    """
+    Locate the enclosing PDF signature dictionary `<< ... >>` surrounding a `/ByteRange`
+    match by tracking balanced `<<` / `>>` delimiters while skipping literal/hex strings.
+    Returns `(dict_start, dict_end, dict_bytes, sig_obj_num)`.
+    """
+    search_floor = max(0, br_start - 65536)
+    obj_matches = list(
+        re.finditer(rb"(?:^|[\r\n])\s*(\d+)\s+\d+\s+obj\b", raw_pdf[search_floor:br_start])
+    )
+    scan_start = (search_floor + obj_matches[-1].end()) if obj_matches else max(0, br_start - 32768)
+    sig_obj_num = int(obj_matches[-1].group(1)) if obj_matches else None
+
+    pos = scan_start
+    limit = min(len(raw_pdf), br_end + SIGNATURE_PLACEHOLDER_HEX_LEN + 8192)
+    depth = 0
+    stack: List[int] = []
+
+    while pos < limit - 1:
+        ch = raw_pdf[pos]
+        if ch == 0x28:  # '(' literal string
+            pos += 1
+            paren_depth = 1
+            while pos < limit and paren_depth > 0:
+                b = raw_pdf[pos]
+                if b == 0x5C:  # backslash escape
+                    pos += 2
+                    continue
+                if b == 0x28:
+                    paren_depth += 1
+                elif b == 0x29:
+                    paren_depth -= 1
+                pos += 1
+            continue
+        if ch == 0x3C:  # '<' or '<<'
+            if raw_pdf[pos + 1] == 0x3C:
+                depth += 1
+                stack.append(pos)
+                pos += 2
+                continue
+            # Single '<': hex string
+            end_hex = raw_pdf.find(b">", pos + 1, limit)
+            pos = (end_hex + 1) if end_hex != -1 else (pos + 1)
+            continue
+        if ch == 0x3E and raw_pdf[pos + 1] == 0x3E:  # '>>'
+            if stack:
+                cand_start = stack.pop()
+                depth = len(stack)
+                cand_end = pos + 2
+                if cand_start <= br_start and br_end <= cand_end:
+                    return cand_start, cand_end, raw_pdf[cand_start:cand_end], sig_obj_num
+            pos += 2
+            continue
+        pos += 1
+
+    # Fallback if dictionary delimiters were malformed or outside window
+    dict_start = raw_pdf.rfind(b"<<", max(0, br_start - 4096), br_start)
+    if dict_start == -1:
+        dict_start = max(0, br_start - 1024)
+    dict_end = raw_pdf.find(b">>", br_end)
+    if dict_end == -1:
+        dict_end = min(len(raw_pdf), br_end + SIGNATURE_PLACEHOLDER_HEX_LEN + 4096)
+    else:
+        dict_end += 2
+    return dict_start, dict_end, raw_pdf[dict_start:dict_end], sig_obj_num
+
+
+def _verify_single_signature(
+    raw_pdf: bytes,
+    sig_index: int,
+    o1: int,
+    l1: int,
+    o2: int,
+    l2: int,
+    sig_dict_slice: bytes,
+    expected_public_key_pem: bytes | str | None,
+    is_final: bool,
+    next_sig_bounds: Optional[Tuple[int, int, int, int]] = None,
+    prior_sig_obj_nums: Optional[set] = None,
 ) -> Dict[str, Any]:
-    """
-    Independently parses `/ByteRange` and `/Contents` from raw PDF bytes and
-    cryptographically verifies the embedded detached CMS/PKCS#7 RSA-SHA256 signature.
-
-    Checks:
-      1. Valid `%PDF-` document containing a `/ByteRange` + `/Contents` signature dictionary.
-      2. `/ByteRange` starts at 0, excludes only `/Contents <...>`, and covers the entire
-         file up to EOF (detecting post-signing appended bytes or truncation).
-      3. Recomputed SHA-256 over the two `/ByteRange` slices matches `messageDigest`
-         in CMS `signedAttrs`.
-      4. RSASSA-PKCS1-v1_5 SHA-256 signature over the DER SET OF `signedAttrs` is
-         mathematically valid under the signer's X.509 certificate public key.
-      5. If `expected_public_key_pem` is supplied, verifies the signer's RSA public key
-         matches the expected owner's public key.
-
-    Returns:
-        {
-            "valid": bool,
-            "has_signature": bool,
-            "status": str,
-            "signer_cn": str | None,
-            "signer_email": str | None,
-            "signer_fingerprint": str | None,
-            "signed_at": str | None,
-            "reason": str | None,
-            "byte_range": list | None,
-            "matches_expected_owner": bool | None,
-            "error": str | None,
-        }
-    """
-    result: Dict[str, Any] = {
+    """Cryptographically verify a single `/ByteRange` + `/Contents` signature record."""
+    byte_range = [o1, l1, o2, l2]
+    total_len = len(raw_pdf)
+    rep: Dict[str, Any] = {
+        "index": sig_index,
         "valid": False,
-        "has_signature": False,
         "status": "INVALID",
         "signer_cn": None,
         "signer_email": None,
         "signer_fingerprint": None,
-        "signed_at": None,
-        "reason": None,
-        "byte_range": None,
+        "signed_at": _parse_pdf_date(_extract_pdf_field_near(sig_dict_slice, b"/M")),
+        "reason": _extract_pdf_field_near(sig_dict_slice, b"/Reason"),
+        "byte_range": byte_range,
+        "covers_whole_file": (o1 == 0 and o2 + l2 == total_len),
         "matches_expected_owner": None,
         "error": None,
     }
 
-    if not isinstance(pdf_bytes, (bytes, bytearray)) or not bytes(pdf_bytes).startswith(b"%PDF-"):
-        result["status"] = "INVALID_PDF"
-        result["error"] = "Input is not a valid PDF document (missing %PDF- header)"
-        return result
-
-    raw_pdf = bytes(pdf_bytes)
-
-    # 1. Locate the latest /ByteRange [o1 l1 o2 l2] in raw PDF bytes
-    br_matches = list(
-        re.finditer(rb"/ByteRange\s*\[\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s*\]", raw_pdf)
-    )
-    if not br_matches:
-        result["status"] = "UNSIGNED"
-        result["error"] = "No digital signature (/ByteRange) found in PDF"
-        return result
-
-    br_match = br_matches[-1]
-    o1, l1, o2, l2 = (
-        int(br_match.group(1)),
-        int(br_match.group(2)),
-        int(br_match.group(3)),
-        int(br_match.group(4)),
-    )
-    byte_range = [o1, l1, o2, l2]
-    result["has_signature"] = True
-    result["byte_range"] = byte_range
-
-    # Locate surrounding signature dictionary (`<< ... >>`) to extract /Contents, /Reason, /M
-    dict_start = raw_pdf.rfind(b"<<", max(0, br_match.start() - 4096), br_match.start())
-    if dict_start == -1:
-        dict_start = max(0, br_match.start() - 1024)
-    dict_end = raw_pdf.find(b">>", br_match.end())
-    if dict_end == -1:
-        dict_end = min(len(raw_pdf), br_match.end() + SIGNATURE_PLACEHOLDER_HEX_LEN + 4096)
-    else:
-        dict_end += 2
-
-    sig_dict_slice = raw_pdf[dict_start:dict_end]
-    result["reason"] = _extract_pdf_field_near(sig_dict_slice, b"/Reason")
-    pdf_m_date = _parse_pdf_date(_extract_pdf_field_near(sig_dict_slice, b"/M"))
-    result["signed_at"] = pdf_m_date
-
-    # Extract /Contents <hex>
     contents_match = re.search(rb"/Contents\s*<([0-9A-Fa-f\s]+)>", sig_dict_slice)
     if not contents_match:
-        result["status"] = "MALFORMED_SIGNATURE"
-        result["error"] = "Signature dictionary is missing hex-encoded /Contents"
-        return result
+        rep["status"] = "MALFORMED_SIGNATURE"
+        rep["error"] = "Signature dictionary is missing hex-encoded /Contents"
+        return rep
 
     contents_hex_clean = re.sub(rb"\s+", b"", contents_match.group(1))
     try:
         cms_raw_bytes = bytes.fromhex(contents_hex_clean.decode("ascii"))
     except ValueError as e:
-        result["status"] = "MALFORMED_SIGNATURE"
-        result["error"] = f"Invalid hex encoding in /Contents: {e}"
-        return result
+        rep["status"] = "MALFORMED_SIGNATURE"
+        rep["error"] = f"Invalid hex encoding in /Contents: {e}"
+        return rep
 
-    # 2. Parse CMS SignedData & extract signer certificate / attributes (before failing on ByteRange
-    #    so caller still gets signer identity metadata even when tampered)
+    # Parse CMS SignedData & extract signer certificate / attributes before ByteRange
+    # geometry checks so caller still receives signer metadata on tampered PDFs.
     try:
         content_info = cms.ContentInfo.load(cms_raw_bytes, strict=False)
         if content_info["content_type"].native != "signed_data":
             raise ValueError("CMS ContentInfo is not SignedData")
 
-        # Verify trailing bytes after DER structure are exclusively zero-padding
         cms_der_len = len(content_info.dump())
         trailing_bytes = cms_raw_bytes[cms_der_len:]
         if trailing_bytes and any(b != 0 for b in trailing_bytes):
@@ -833,7 +872,6 @@ def verify_pdf_bytes(
         if certs is None or len(certs) == 0:
             raise ValueError("CMS SignedData contains no embedded X.509 signer certificate")
 
-        # Match signer certificate by IssuerAndSerialNumber (fallback to first cert if SKI)
         matched_cert: Optional[asn1_x509.Certificate] = None
         sid = signer_info["sid"]
         if sid.name == "issuer_and_serial_number":
@@ -857,22 +895,20 @@ def verify_pdf_bytes(
             raise ValueError("Unable to locate signer X.509 certificate in CMS SignedData")
 
         signer_cn, signer_email = _extract_cert_identity(matched_cert)
-        result["signer_cn"] = signer_cn
-        result["signer_email"] = signer_email
+        rep["signer_cn"] = signer_cn
+        rep["signer_email"] = signer_email
 
         spki_der = matched_cert["tbs_certificate"]["subject_public_key_info"].dump()
         cert_pub_rsa = RSA.import_key(spki_der)
         cert_pub_pem = cert_pub_rsa.publickey().export_key("PEM").decode("ascii")
         signer_fp = get_public_key_fingerprint(cert_pub_pem)
-        result["signer_fingerprint"] = signer_fp
+        rep["signer_fingerprint"] = signer_fp
 
-        # Check expected owner public key match if provided
         if expected_public_key_pem is not None:
             expected_rsa = RSA.import_key(_coerce_pem_bytes(expected_public_key_pem)).publickey()
             expected_fp = get_public_key_fingerprint(expected_rsa.export_key("PEM").decode("ascii"))
-            result["matches_expected_owner"] = hmac.compare_digest(signer_fp, expected_fp)
+            rep["matches_expected_owner"] = hmac.compare_digest(signer_fp, expected_fp)
 
-        # Extract signedAttrs (message_digest + signing_time)
         signed_attrs = signer_info["signed_attrs"]
         if signed_attrs is None or len(signed_attrs) == 0:
             raise ValueError("CMS SignerInfo is missing signedAttrs")
@@ -885,56 +921,83 @@ def verify_pdf_bytes(
             elif attr_type == "signing_time":
                 st_val = attr["values"][0].native
                 if isinstance(st_val, datetime.datetime):
-                    result["signed_at"] = st_val.astimezone(datetime.timezone.utc).isoformat()
+                    rep["signed_at"] = st_val.astimezone(datetime.timezone.utc).isoformat()
 
         if cms_message_digest is None:
             raise ValueError("CMS signedAttrs is missing messageDigest attribute")
 
         signature_bytes = signer_info["signature"].native
     except Exception as e:
-        result["status"] = "MALFORMED_CMS"
-        result["error"] = f"Failed to parse CMS SignedData: {e}"
-        return result
+        rep["status"] = "MALFORMED_CMS"
+        rep["error"] = f"Failed to parse CMS SignedData: {e}"
+        return rep
 
-    # 3. Validate /ByteRange geometry & EOF coverage
-    total_len = len(raw_pdf)
+    # Validate /ByteRange geometry & revision boundary coverage
     if o1 != 0 or l1 <= 0 or o2 <= l1 or l2 <= 0:
-        result["status"] = "INVALID_BYTERANGE"
-        result["error"] = f"Invalid /ByteRange bounds: {byte_range}"
-        return result
+        rep["status"] = "INVALID_BYTERANGE"
+        rep["error"] = f"Invalid /ByteRange bounds: {byte_range}"
+        return rep
 
     if o2 + l2 > total_len:
-        result["status"] = "TRUNCATED_PDF"
-        result["error"] = (
+        rep["status"] = "TRUNCATED_PDF"
+        rep["error"] = (
             f"PDF is truncated: /ByteRange ends at {o2 + l2}, but file length is {total_len}"
         )
-        return result
+        return rep
 
-    if o2 + l2 < total_len:
-        extra_bytes = total_len - (o2 + l2)
-        result["status"] = "TAMPERED_APPENDED_DATA"
-        result["error"] = (
-            f"Post-signing modification detected: {extra_bytes} unsigned byte(s) appended after signed range"
-        )
-        return result
+    if is_final:
+        if o2 + l2 < total_len:
+            extra_bytes = total_len - (o2 + l2)
+            rep["status"] = "TAMPERED_APPENDED_DATA"
+            rep["error"] = (
+                f"Post-signing modification detected: {extra_bytes} unsigned byte(s) appended after signed range"
+            )
+            return rep
+    else:
+        rev_end = o2 + l2
+        if not raw_pdf[:rev_end].rstrip(b"\r\n\t ").endswith(b"%%EOF"):
+            rep["status"] = "TAMPERED_APPENDED_DATA"
+            rep["error"] = (
+                f"Signed revision ending at byte {rev_end} does not terminate cleanly at %%EOF"
+            )
+            return rep
+        if next_sig_bounds is not None:
+            next_o1, next_l1, next_o2, next_l2 = next_sig_bounds
+            if next_o1 != 0 or next_l1 <= rev_end or (next_o2 + next_l2) <= rev_end:
+                rep["status"] = "INVALID_BYTERANGE"
+                rep["error"] = (
+                    f"Subsequent signature /ByteRange {[next_o1, next_l1, next_o2, next_l2]} "
+                    f"does not properly cover prior revision ending at {rev_end}"
+                )
+                return rep
+            if prior_sig_obj_nums:
+                inc_slice = raw_pdf[rev_end : next_o2 + next_l2]
+                for obj_hdr in re.finditer(rb"(?:^|[\r\n])\s*(\d+)\s+\d+\s+obj\b", inc_slice):
+                    redef_id = int(obj_hdr.group(1))
+                    if redef_id in prior_sig_obj_nums:
+                        rep["status"] = "TAMPERED_CONTENT"
+                        rep["error"] = (
+                            f"Incremental update overwrote prior signature object {redef_id}"
+                        )
+                        return rep
 
-    # Ensure the excluded gap [l1 : o2] is strictly the `<hex>` token in /Contents
+    # Ensure excluded gap [l1 : o2] is strictly the `<hex>` token in /Contents
     gap_bytes = raw_pdf[l1:o2]
     if not (gap_bytes.startswith(b"<") and gap_bytes.endswith(b">")):
-        result["status"] = "INVALID_BYTERANGE"
-        result["error"] = "/ByteRange gap does not align strictly with /Contents <...> delimiters"
-        return result
+        rep["status"] = "INVALID_BYTERANGE"
+        rep["error"] = "/ByteRange gap does not align strictly with /Contents <...> delimiters"
+        return rep
     if re.sub(rb"\s+", b"", gap_bytes[1:-1]) != contents_hex_clean:
-        result["status"] = "INVALID_BYTERANGE"
-        result["error"] = "/ByteRange excluded region does not match /Contents hex payload"
-        return result
+        rep["status"] = "INVALID_BYTERANGE"
+        rep["error"] = "/ByteRange excluded region does not match /Contents hex payload"
+        return rep
 
-    # 4. Recompute SHA-256 over the two /ByteRange slices using PyCryptodome
+    # Recompute SHA-256 over the two /ByteRange slices
     digest_alg = signer_info["digest_algorithm"]["algorithm"].native
     if digest_alg != "sha256":
-        result["status"] = "UNSUPPORTED_ALGORITHM"
-        result["error"] = f"Unsupported CMS digest algorithm: {digest_alg} (expected sha256)"
-        return result
+        rep["status"] = "UNSUPPORTED_ALGORITHM"
+        rep["error"] = f"Unsupported CMS digest algorithm: {digest_alg} (expected sha256)"
+        return rep
 
     recomputed_hasher = SHA256.new()
     recomputed_hasher.update(raw_pdf[o1 : o1 + l1])
@@ -942,20 +1005,176 @@ def verify_pdf_bytes(
     recomputed_digest = recomputed_hasher.digest()
 
     if not hmac.compare_digest(recomputed_digest, cms_message_digest):
-        result["status"] = "TAMPERED_CONTENT"
-        result["error"] = "Document hash mismatch: PDF bytes were modified after signing"
-        return result
+        rep["status"] = "TAMPERED_CONTENT"
+        rep["error"] = "Document hash mismatch: PDF bytes were modified after signing"
+        return rep
 
-    # 5. Verify RSA-PKCS1-v1_5 SHA-256 signature over DER SET OF (0x31) signedAttrs
+    # Verify RSA-PKCS1-v1_5 SHA-256 signature over DER SET OF (0x31) signedAttrs
     attrs_der_set = signed_attrs.untag().dump()
     try:
         pkcs1_15.new(cert_pub_rsa).verify(SHA256.new(attrs_der_set), signature_bytes)
     except (ValueError, TypeError):
-        result["status"] = "INVALID_SIGNATURE"
-        result["error"] = "Cryptographic RSA signature verification failed"
+        rep["status"] = "INVALID_SIGNATURE"
+        rep["error"] = "Cryptographic RSA signature verification failed"
+        return rep
+
+    rep["valid"] = True
+    rep["status"] = "VALID"
+    rep["error"] = None
+    return rep
+
+
+def verify_pdf_bytes(
+    pdf_bytes: bytes,
+    expected_public_key_pem: bytes | str | None = None,
+) -> Dict[str, Any]:
+    """
+    Independently parses all `/ByteRange` and `/Contents` signature dictionaries from
+    raw PDF bytes and cryptographically verifies the detached CMS/PKCS#7 RSA-SHA256
+    signature chain (supporting both single-signed and multi-signed incremental PDFs).
+
+    Checks:
+      1. Valid `%PDF-` document containing one or more `/ByteRange` + `/Contents` dictionaries.
+      2. Each `/ByteRange` starts at 0, excludes only its `/Contents <...>`, and covers its
+         revision up to `%%EOF`; the final signature must cover the entire file up to EOF
+         (detecting post-signing appended bytes or truncation), while earlier signatures must
+         be cleanly enclosed by subsequent incremental signature revisions.
+      3. Recomputed SHA-256 over each signature's `/ByteRange` slices matches `messageDigest`
+         in its CMS `signedAttrs`.
+      4. RSASSA-PKCS1-v1_5 SHA-256 signature over DER SET OF `signedAttrs` is mathematically
+         valid under each signer's embedded X.509 certificate public key.
+      5. If `expected_public_key_pem` is supplied, verifies the latest signer's RSA public key
+         matches the expected owner's public key.
+
+    Returns:
+        {
+            "valid": bool,
+            "has_signature": bool,
+            "status": str,
+            "signer_cn": str | None,
+            "signer_email": str | None,
+            "signer_fingerprint": str | None,
+            "signed_at": str | None,
+            "reason": str | None,
+            "byte_range": list | None,
+            "matches_expected_owner": bool | None,
+            "signature_count": int,
+            "signatures": list[dict],
+            "error": str | None,
+        }
+    """
+    result: Dict[str, Any] = {
+        "valid": False,
+        "has_signature": False,
+        "status": "INVALID",
+        "signer_cn": None,
+        "signer_email": None,
+        "signer_fingerprint": None,
+        "signed_at": None,
+        "reason": None,
+        "byte_range": None,
+        "matches_expected_owner": None,
+        "signature_count": 0,
+        "signatures": [],
+        "error": None,
+    }
+
+    if not isinstance(pdf_bytes, (bytes, bytearray)) or not bytes(pdf_bytes).startswith(b"%PDF-"):
+        result["status"] = "INVALID_PDF"
+        result["error"] = "Input is not a valid PDF document (missing %PDF- header)"
         return result
 
-    # 6. Check expected owner key match if requested
+    raw_pdf = bytes(pdf_bytes)
+
+    # 1. Locate all /ByteRange [o1 l1 o2 l2] entries in raw PDF bytes
+    br_matches = list(
+        re.finditer(rb"/ByteRange\s*\[\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s*\]", raw_pdf)
+    )
+    if not br_matches:
+        result["status"] = "UNSIGNED"
+        result["error"] = "No digital signature (/ByteRange) found in PDF"
+        return result
+
+    parsed_entries = []
+    for br_match in br_matches:
+        o1, l1, o2, l2 = (
+            int(br_match.group(1)),
+            int(br_match.group(2)),
+            int(br_match.group(3)),
+            int(br_match.group(4)),
+        )
+        dict_start, dict_end, sig_dict_slice, sig_obj_num = _extract_sig_dict_slice(
+            raw_pdf, br_match.start(), br_match.end()
+        )
+        parsed_entries.append({
+            "o1": o1,
+            "l1": l1,
+            "o2": o2,
+            "l2": l2,
+            "rev_end": o2 + l2,
+            "dict_start": dict_start,
+            "sig_dict_slice": sig_dict_slice,
+            "sig_obj_num": sig_obj_num,
+        })
+
+    # Order signatures chronologically by signed revision end offset
+    parsed_entries.sort(key=lambda e: (e["rev_end"], e["dict_start"]))
+
+    result["has_signature"] = True
+    result["signature_count"] = len(parsed_entries)
+
+    # 2. Verify every signature in the incremental revision chain
+    sig_reports: List[Dict[str, Any]] = []
+    seen_sig_obj_nums: set = set()
+    for idx, entry in enumerate(parsed_entries):
+        is_final = idx == (len(parsed_entries) - 1)
+        next_bounds = None
+        if not is_final:
+            nxt = parsed_entries[idx + 1]
+            next_bounds = (nxt["o1"], nxt["l1"], nxt["o2"], nxt["l2"])
+
+        if entry["sig_obj_num"] is not None:
+            seen_sig_obj_nums.add(entry["sig_obj_num"])
+
+        rep = _verify_single_signature(
+            raw_pdf=raw_pdf,
+            sig_index=idx + 1,
+            o1=entry["o1"],
+            l1=entry["l1"],
+            o2=entry["o2"],
+            l2=entry["l2"],
+            sig_dict_slice=entry["sig_dict_slice"],
+            expected_public_key_pem=expected_public_key_pem,
+            is_final=is_final,
+            next_sig_bounds=next_bounds,
+            prior_sig_obj_nums=set(seen_sig_obj_nums) if not is_final else None,
+        )
+        sig_reports.append(rep)
+
+    result["signatures"] = sig_reports
+
+    # Populate top-level summary fields from the latest signature for API compatibility
+    latest = sig_reports[-1]
+    result["signer_cn"] = latest["signer_cn"]
+    result["signer_email"] = latest["signer_email"]
+    result["signer_fingerprint"] = latest["signer_fingerprint"]
+    result["signed_at"] = latest["signed_at"]
+    result["reason"] = latest["reason"]
+    result["byte_range"] = latest["byte_range"]
+    result["matches_expected_owner"] = latest["matches_expected_owner"]
+
+    # If any signature in the chain failed verification, fail the document overall
+    for rep in sig_reports:
+        if not rep["valid"]:
+            result["status"] = rep["status"]
+            result["error"] = (
+                rep["error"]
+                if len(sig_reports) == 1
+                else f"Signature #{rep['index']} invalid ({rep['status']}): {rep['error']}"
+            )
+            return result
+
+    # Check expected owner key match on the latest signature
     if result["matches_expected_owner"] is False:
         result["status"] = "OWNER_MISMATCH"
         result["error"] = "Cryptographic signature is intact, but signer public key does not match expected owner"

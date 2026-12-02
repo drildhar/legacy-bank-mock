@@ -281,6 +281,108 @@ class TestPDFSignerEngine(unittest.TestCase):
         self.assertFalse(ver["has_signature"])
         self.assertEqual(ver["status"], "INVALID_PDF")
 
+    def test_multiple_signatures_byterange_chain_valid_and_tamper_detected(self):
+        """
+        Signing a PDF multiple times produces valid incremental revisions where each
+        prior /ByteRange ends cleanly at its own %%EOF and is covered by subsequent
+        signatures, while tampering with an earlier signature still fails verification.
+        """
+        s1 = sign_pdf_bytes(
+            self.minimal_pdf,
+            self.alice_priv_pem.encode("utf-8"),
+            username="alice_nasabah",
+            email="alice@banknusantara.co.id",
+            reason="Signature One",
+        )
+        s2 = sign_pdf_bytes(
+            s1["signed_pdf_bytes"],
+            self.bob_priv_pem.encode("utf-8"),
+            username="bob_auditor",
+            email="bob@banknusantara.co.id",
+            reason="Signature Two",
+        )
+        s3 = sign_pdf_bytes(
+            s2["signed_pdf_bytes"],
+            self.alice_priv_pem.encode("utf-8"),
+            username="alice_nasabah",
+            email="alice@banknusantara.co.id",
+            reason="Signature Three",
+        )
+
+        pdf_3x = s3["signed_pdf_bytes"]
+        ver = verify_pdf_bytes(pdf_3x, expected_public_key_pem=self.alice_pub_pem.encode("utf-8"))
+        self.assertTrue(ver["valid"], ver)
+        self.assertTrue(ver["has_signature"])
+        self.assertEqual(ver["status"], "VALID")
+        self.assertTrue(ver["matches_expected_owner"])
+        self.assertEqual(ver["signature_count"], 3)
+        self.assertEqual(len(ver["signatures"]), 3)
+
+        # Earlier signatures end at their own revision %%EOF (< len(pdf_3x)), final covers whole file
+        self.assertFalse(ver["signatures"][0]["covers_whole_file"])
+        self.assertFalse(ver["signatures"][1]["covers_whole_file"])
+        self.assertTrue(ver["signatures"][2]["covers_whole_file"])
+        self.assertEqual(ver["signatures"][0]["reason"], "Signature One")
+        self.assertEqual(ver["signatures"][1]["reason"], "Signature Two")
+        self.assertEqual(ver["signatures"][2]["reason"], "Signature Three")
+        for sig_rep in ver["signatures"]:
+            self.assertTrue(sig_rep["valid"])
+            self.assertEqual(sig_rep["status"], "VALID")
+
+        # Tampering inside Signature #1's CMS signature must fail even if Signature #2 is intact on top
+        s1_len = len(s1["signed_pdf_bytes"])
+        tampered_early = bytearray(s1["signed_pdf_bytes"])
+        c_start = tampered_early.find(b"/Contents <") + len(b"/Contents <")
+        c_end = s1["byte_range"][2] - 1
+        cms_region = tampered_early[c_start:c_end]
+        flip_pos = c_start + len(cms_region.rstrip(b"0")) - 4
+        tampered_early[flip_pos] = ord("a") if tampered_early[flip_pos] != ord("a") else ord("b")
+
+        re_signed = sign_pdf_bytes(
+            bytes(tampered_early),
+            self.bob_priv_pem.encode("utf-8"),
+            username="bob_auditor",
+            email="bob@banknusantara.co.id",
+            reason="Countersign Over Tampered Sig1",
+        )
+        self.assertEqual(len(s1["signed_pdf_bytes"]), s1_len)
+        ver_tampered_early = verify_pdf_bytes(re_signed["signed_pdf_bytes"])
+        self.assertFalse(ver_tampered_early["valid"])
+        self.assertEqual(ver_tampered_early["status"], "INVALID_SIGNATURE")
+        self.assertIn("Signature #1", ver_tampered_early["error"])
+
+    def test_multiple_signatures_on_xref_stream_and_synthetic_pdf(self):
+        xs_pdf = _make_xref_stream_pdf()
+        cur = xs_pdf
+        for idx in range(1, 4):
+            cur = sign_pdf_bytes(
+                cur,
+                self.alice_priv_pem.encode("utf-8"),
+                username="alice_nasabah",
+                email="alice@banknusantara.co.id",
+                reason=f"XS Sign {idx}",
+            )["signed_pdf_bytes"]
+        ver_xs = verify_pdf_bytes(cur, self.alice_pub_pem.encode("utf-8"))
+        self.assertTrue(ver_xs["valid"], ver_xs)
+        self.assertEqual(ver_xs["signature_count"], 3)
+
+        rl_pdf, _, _ = generate_synthetic_pdf(
+            "Budi Santoso", "1029384756", "Rp 2.500.000", "STAN8841", "ATM-JKT-042"
+        )
+        cur_rl = rl_pdf
+        for idx in range(1, 4):
+            cur_rl = sign_pdf_bytes(
+                cur_rl,
+                self.alice_priv_pem.encode("utf-8"),
+                username="budi_santoso",
+                email="budi@banknusantara.co.id",
+                reason=f"RL Sign {idx}",
+            )["signed_pdf_bytes"]
+        ver_rl = verify_pdf_bytes(cur_rl, self.alice_pub_pem.encode("utf-8"))
+        self.assertTrue(ver_rl["valid"], ver_rl)
+        self.assertEqual(ver_rl["signature_count"], 3)
+        self.assertEqual(len(PdfReader(BytesIO(cur_rl)).pages), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

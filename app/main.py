@@ -374,16 +374,39 @@ def generate_synthetic_pdf(
         pdf_bytes = buf.getvalue()
 
     except Exception:
-        # Fallback minimal valid PDF structure
-        pdf_bytes = (
-            b"%PDF-1.4\n"
-            b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n"
-            b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n"
-            b"3 0 obj\n<< /Type /Page /Parent 2 0 R /Resources <<>> /MediaBox [0 0 612 792] /Contents 4 0 R >>\nendobj\n"
-            b"4 0 obj\n<< /Length 55 >>\nstream\nBT /F1 12 Tf 72 712 Td (BANK STATEMENT DISPUTE MUTASI REKENING) Tj ET\nendstream\nendobj\n"
-            b"xref\n0 5\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000216 00000 n \n"
-            b"trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n320\n%%EOF\n"
+        # Fallback minimal valid PDF structure with exact dynamic xref offsets
+        stream_body = b"BT /F1 12 Tf 72 712 Td (BANK STATEMENT DISPUTE MUTASI REKENING) Tj ET"
+        objs = [
+            b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+            b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+            b"3 0 obj\n<< /Type /Page /Parent 2 0 R /Resources <<>> /MediaBox [0 0 612 792] /Contents 4 0 R >>\nendobj\n",
+            (
+                f"4 0 obj\n<< /Length {len(stream_body)} >>\nstream\n".encode("ascii")
+                + stream_body
+                + b"\nendstream\nendobj\n"
+            ),
+        ]
+        target_size = 350 * 1024
+        base_overhead = len(b"%PDF-1.4\n") + sum(len(o) for o in objs) + 180
+        pad_len = max(0, target_size - base_overhead)
+        header = b"%PDF-1.4\n"
+        if pad_len > 0:
+            header += b"% STREAM-PADDING: " + (b"Z" * pad_len) + b"\n"
+
+        fallback_buf = bytearray(header)
+        offsets = []
+        for obj in objs:
+            offsets.append(len(fallback_buf))
+            fallback_buf.extend(obj)
+        xref_off = len(fallback_buf)
+        fallback_buf.extend(f"xref\n0 {len(objs) + 1}\n".encode("ascii"))
+        fallback_buf.extend(b"0000000000 65535 f \r\n")
+        for off in offsets:
+            fallback_buf.extend(f"{off:010d} 00000 n \r\n".encode("ascii"))
+        fallback_buf.extend(
+            f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref_off}\n%%EOF\n".encode("ascii")
         )
+        return bytes(fallback_buf), "mutasi_rekening_oct2026.pdf", "application/pdf"
 
     # Pad cleanly to ~350 KB (358,400 bytes) with PDF comment before %%EOF
     target_size = 350 * 1024

@@ -340,6 +340,46 @@ class TestAssignment3Stage3SigningAPI(unittest.TestCase):
         revoked_ver = bob_client.get(f"/api/shares/{share_id}/attachments/{pdf_id}/verify")
         self.assertEqual(revoked_ver.status_code, 403)
 
+    def test_signing_same_pdf_multiple_times_via_api_remains_valid(self):
+        """
+        Signing the same vaulted PDF attachment 3 times appends valid incremental
+        signatures and passes vault verification across AES/DES/RC4 and verify-upload.
+        """
+        alice_client, alice_reg = self._register_and_client("alice_multi", "alice.m@banknusantara.co.id")
+        alice_fp = alice_reg["user"]["public_key_fingerprint"]
+        case_id, atts = self._create_demo_case(alice_client)
+        pdf_id = atts["office_doc"]["id"]
+
+        for i in range(1, 4):
+            resp = alice_client.post(
+                f"/api/cases/{case_id}/attachments/{pdf_id}/sign",
+                json={"reason": f"Attestation #{i}"},
+            )
+            self.assertEqual(resp.status_code, 200, resp.get_data(as_text=True))
+
+        for cipher_name in ("aes", "des", "rc4"):
+            ver_resp = alice_client.get(f"/api/cases/{case_id}/attachments/{pdf_id}/verify?cipher={cipher_name}")
+            self.assertEqual(ver_resp.status_code, 200)
+            rep = ver_resp.get_json()
+            self.assertTrue(rep["valid"], rep)
+            self.assertEqual(rep["status"], "VALID")
+            self.assertEqual(rep["signature_count"], 3)
+            self.assertEqual(len(rep["signatures"]), 3)
+            self.assertEqual(rep["signer_fingerprint"], alice_fp)
+            self.assertEqual(rep["reason"], "Attestation #3")
+
+        dl = alice_client.get(f"/api/attachments/{pdf_id}/download?cipher=aes")
+        self.assertEqual(dl.status_code, 200)
+        up = alice_client.post(
+            "/api/signatures/verify-upload",
+            data={"file": (io.BytesIO(dl.data), "multi_signed.pdf")},
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(up.status_code, 200)
+        up_rep = up.get_json()
+        self.assertTrue(up_rep["valid"], up_rep)
+        self.assertEqual(up_rep["signature_count"], 3)
+
 
 if __name__ == "__main__":
     unittest.main()
